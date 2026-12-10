@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {canonical,containsSurface,splitText,filterCandidates,readDocument} from './bulk-import.mjs';
+import {canonical,containsSurface,splitText,filterCandidates,readDocument} from '../lexi-v1/src/features/bulk/index.mjs';
 assert.equal(canonical('  PURCHASES  '),'purchases');
 assert.equal(canonical('  Carry   Out  '),'carry out');
 assert(containsSurface('She made purchases.','purchases'));
