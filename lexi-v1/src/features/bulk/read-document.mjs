@@ -35,7 +35,27 @@ async function loadPdfJs() {
   return pdfPromise;
 }
 
-export async function readDocument(file) {
+export async function extractPdfPages(document, onSkippedPages = () => {}) {
+  const pages = [];
+  let emptyPages = 0;
+  for (let number = 1; number <= document.numPages; number++) {
+    const page = await document.getPage(number);
+    let content;
+    try {
+      content = await page.getTextContent();
+    } finally {
+      page.cleanup();
+    }
+    const pageText = content.items.map(item => item.str === undefined ? '' : item.str + (item.hasEOL ? '\n' : ' ')).join('');
+    if (pageText.trim()) pages.push(pageText);
+    else emptyPages++;
+  }
+  if (!pages.length) throw Error(`PDF có ${emptyPages} trang không đọc được chữ (có thể là ảnh scan); hãy OCR hoặc dán nội dung trước.`);
+  if (emptyPages) onSkippedPages(emptyPages);
+  return pages.join('\n\n');
+}
+
+export async function readDocument(file, onSkippedPages = () => {}) {
   if (file.size > 15 * 1024 * 1024) throw Error('Tệp vượt 15 MB: ' + file.name);
   const extension = file.name.split('.').pop().toLowerCase();
   let text = '';
@@ -49,18 +69,7 @@ export async function readDocument(file) {
     try {
       const document = await task.promise;
       if (document.numPages > 100) throw Error('PDF quá 100 trang; hãy chia nhỏ.');
-      const pages = [];
-      let emptyPages = 0;
-      for (let number = 1; number <= document.numPages; number++) {
-        const page = await document.getPage(number);
-        const content = await page.getTextContent();
-        const pageText = content.items.map(item => item.str === undefined ? '' : item.str + (item.hasEOL ? '\n' : ' ')).join('');
-        if (!pageText.trim()) emptyPages++;
-        pages.push(pageText);
-        page.cleanup();
-      }
-      if (emptyPages) throw Error(`PDF có ${emptyPages} trang không đọc được chữ (có thể là ảnh scan); hãy OCR hoặc dán nội dung trước.`);
-      text = pages.join('\n\n');
+      text = await extractPdfPages(document, onSkippedPages);
     } finally {
       await task.destroy();
     }

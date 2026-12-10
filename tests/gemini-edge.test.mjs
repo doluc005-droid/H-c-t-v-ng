@@ -70,3 +70,15 @@ assert.equal(upstream.length, 2);
 const rejected = await post({action: 'card', word: 'resilient', lang: 'en'}, 'invalid-token');
 assert.equal(rejected.status, 401);
 assert.equal(upstream.length, 2);
+
+responses.push({...card, level: 'B2/C1'});
+const invalidLevel = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(invalidLevel.status, 422);
+assert.deepEqual(upstream.at(-1).response_format.schema.properties.level.enum,
+  ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']);
+
+responses.push({...card, level: 'HSK3'});
+const chinese = await post({action: 'card', word: '你好', lang: 'zh'});
+assert.equal(chinese.status, 200);
+assert.deepEqual(upstream.at(-1).response_format.schema.properties.level.enum,
+  ['HSK1', 'HSK2', 'HSK3', 'HSK4', 'HSK5', 'HSK6']);
