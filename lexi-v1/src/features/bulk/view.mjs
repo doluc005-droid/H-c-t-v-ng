@@ -1,5 +1,6 @@
 ﻿import {LEVELS, MAX_TEXT, MAX_PER_CHUNK, canonical, splitText, filterCandidates} from './candidates.mjs';
 import {readDocument} from './read-document.mjs';
+import {containsSurface} from './candidates.mjs';
 
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 export function mountBulk(root,{ai,getKnown,saveCards,close}){

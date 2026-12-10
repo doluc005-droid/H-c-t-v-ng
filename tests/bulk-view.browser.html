@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Lexi bulk import browser regression</title>
+<div id="fixture"></div>
+<script type="module">
+  import {mountBulk} from '../lexi-v1/src/features/bulk/view.mjs';
+
+  const root = document.querySelector('#fixture');
+  let saved = [];
+  let closed = false;
+  const card = {
+    word: 'resilient', surface: 'resilient', ipa: '/rɪˈzɪliənt/',
+    pos: 'tính từ', meaning: 'kiên cường', definition: 'able to recover',
+    example: 'She is resilient.', translation: 'Cô ấy kiên cường.', level: 'B2'
+  };
+
+  async function waitFor(predicate) {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('Hết thời gian chờ kết quả nhập tài liệu');
+  }
+
+  try {
+    mountBulk(root, {
+      ai: async () => ({cards: [card], more: false}),
+      getKnown: () => ['known'],
+      saveCards: async cards => { saved = cards; return cards.length; },
+      close: () => { closed = true; }
+    });
+    const input = root.querySelector('#bulk-text');
+    input.value = 'The known method is resilient.';
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+    root.querySelector('#bulk-analyze').click();
+    await waitFor(() => root.querySelector('#bulk-save:not(:disabled)') || root.querySelector('[role="alert"]'));
+    if (root.querySelector('[role="alert"]')) throw new Error(root.querySelector('[role="alert"]').textContent);
+    if (!root.textContent.includes('resilient')) throw new Error('Không hiện từ được AI lọc');
+    root.querySelector('#bulk-save').click();
+    await waitFor(() => closed || root.querySelector('[role="alert"]'));
+    if (!closed || saved.length !== 1 || saved[0].word !== 'resilient') throw new Error('Không lưu được từ đã chọn');
+    document.documentElement.dataset.result = 'PASS';
+  } catch (error) {
+    document.documentElement.dataset.result = 'FAIL';
+    document.documentElement.dataset.error = error.message;
+  }
+</script>
+</html>

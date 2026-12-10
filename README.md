@@ -4,9 +4,9 @@
 
 ## Chạy local
 
-1. Sao chép `lexi-v1/config.example.js` thành `lexi-v1/config.js`.
-2. Để hai trường Supabase trống để dùng chế độ thử nghiệm trên trình duyệt, hoặc điền project URL và publishable key để bật đồng bộ.
-3. Chạy `python -m http.server 8000` tại gốc repo rồi mở `http://localhost:8000/lexi-v1/`.
+Trên Windows, nhấp đúp `run-demo.cmd` ở gốc repo. Giữ cửa sổ lệnh mở, rồi vào `http://localhost:8765/lexi-v1/` bằng Chrome hoặc Edge. Nhấn `Ctrl+C` trong cửa sổ lệnh để dừng. Bản demo dùng 20 từ mẫu, lưu dữ liệu trong trình duyệt và đọc bằng giọng hệ thống. Lệnh chạy thử phục vụ cấu hình demo mà không sửa `config.js` hiện có.
+
+Nếu đã có Python, bạn cũng có thể chạy `python -m http.server 8000` tại gốc repo và mở `http://localhost:8000/lexi-v1/`. Cách này dùng `lexi-v1/config.js` hiện có và có thể yêu cầu đăng nhập Supabase. Để thử chế độ local qua Python, tạo bản sao `config.js` trước rồi dùng nội dung từ `config.example.js`.
 
 ## Kiểm thử
 
