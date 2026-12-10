@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {canonical,containsSurface,splitText,filterCandidates,readDocument} from './bulk-import.mjs';
+assert.equal(canonical('  PURCHASES  '),'purchases');
+assert.equal(canonical('  Carry   Out  '),'carry out');
+assert(containsSurface('She made purchases.','purchases'));
+assert(!containsSurface('stockholm','stock'));
+assert(containsSurface('They carry   out a test.','carry out'));
+const base={ipa:'/x/',pos:'danh từ',meaning:'nghĩa',definition:'definition',example:'An example.',translation:'Ví dụ.',level:'B2'};
+const r=filterCandidates([{...base,word:'purchase',surface:'purchases'},{...base,word:'reliable',surface:'reliable'},{...base,word:'reliable',surface:'reliable'},{...base,word:'ghost',surface:'ghost'},{...base,word:'book',surface:'book',level:'A1'}],'Their purchases are reliable. The book.','B1',['Purchase']);
+assert.deepEqual(r.accepted.map(c=>c.word),['reliable']);assert.equal(r.duplicates,2);assert.equal(r.rejected,2);
+assert.equal(filterCandidates([{...base,word:'book',surface:'book',level:'A1'}],'The book.','A1',[]).accepted.length,1);
+for(const source of ['This is a sentence. '.repeat(4000),'a'.repeat(6000)+'. second part','a'.repeat(13000),'x '.repeat(14000)])assert(splitText(source).every(c=>c.length<=6000));
+assert.equal(await readDocument(new File(['Hello world.'],'reading.txt')),'Hello world.');
+await assert.rejects(readDocument(new File(['abc'],'old.doc')),/DOCX/);
+await assert.rejects(readDocument(new File([''],'blank.txt')),/Không tìm thấy/);
+console.log('PASS: chuẩn hóa, đối chiếu nguồn, CEFR, loại trùng, chia đoạn, nhập TXT và từ chối định dạng sai.');
