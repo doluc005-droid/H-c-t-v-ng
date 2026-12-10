@@ -1,0 +1,4 @@
+import assert from 'node:assert/strict';
+import {nextReview,retention,plan,DAY} from './scheduler.mjs';
+const t=Date.parse('2026-12-10T00:00:00Z'),base={id:'x',history:[],interval_days:0};
+const a=nextReview(base,true,t);assert.equal(a.interval_days,1);assert.equal(Date.parse(a.due_at),t+DAY);assert.ok(Math.abs(retention(1,a.stability)-.9)<1e-9);const b=nextReview(a,true,t+DAY);assert.equal(b.interval_days,2);const c=nextReview(b,false,t+3*DAY);assert.equal(c.successes,0);assert.equal(c.lapses,1);assert.equal(Date.parse(c.due_at),t+3*DAY+600000);assert.equal(c.history.length,3);assert.equal(plan([a],t+DAY).due.length,1);assert.equal(plan([a],t).due.length,0);assert.equal(plan([base],t).fresh.length,1);assert.equal(nextReview(c,true,t+3*DAY+600000).interval_days,1);console.log('Scheduler: all tests passed');
