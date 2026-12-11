@@ -1,5 +1,5 @@
 ﻿import {LEVELS, MAX_TEXT, MAX_PER_CHUNK, canonical, splitText, filterCandidates} from './candidates.mjs';
-import {readDocument} from './read-document.mjs?v=1.3.2';
+import {readDocument} from './read-document.mjs?v=1.3.3';
 import {containsSurface} from './candidates.mjs';
 
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));

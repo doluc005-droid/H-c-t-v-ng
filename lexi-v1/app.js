@@ -1,4 +1,4 @@
-import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.3.2';
+import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.3.3';
 import {dayStart, scheduled, forDay, dailyPlan, recallPercent, nextScheduled} from './src/domain/study-plan.mjs';
 import {createAudioCache} from './src/services/audio-cache.mjs';
 import {callGemini} from './src/services/gemini.mjs';
