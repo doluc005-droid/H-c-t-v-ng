@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Lexi study swipe browser regression</title>
+<div id="fixture"><article class="flash" data-study-card-id="card-1"><button id="listen">Nghe</button></article></div>
+<script type="module">
+  import {bindStudySwipe} from '../lexi-v1/src/features/study-swipe.mjs';
+
+  const root = document.querySelector('#fixture');
+  const card = root.querySelector('.flash');
+  const answers = [];
+  let revealed = true;
+  card.setPointerCapture = () => {};
+  card.hasPointerCapture = () => false;
+  const swipe = bindStudySwipe(root, {
+    canGrade: id => revealed && id === 'card-1',
+    onGrade: (id, remembered) => answers.push({id, remembered})
+  });
+
+  function gesture(target, dx, dy) {
+    const makeEvent = (type, x, y) => new PointerEvent(type, {
+      bubbles: true, pointerId: 1, pointerType: 'touch', isPrimary: true,
+      clientX: x, clientY: y
+    });
+    target.dispatchEvent(makeEvent('pointerdown', 100, 100));
+    target.dispatchEvent(makeEvent('pointermove', 100 + dx, 100 + dy));
+    target.dispatchEvent(makeEvent('pointerup', 100 + dx, 100 + dy));
+  }
+
+  try {
+    gesture(card, -80, 5);
+    gesture(card, 80, 5);
+    gesture(card, 30, 2);
+    gesture(card, 80, 90);
+    gesture(root.querySelector('#listen'), 80, 0);
+    revealed = false;
+    gesture(card, 80, 0);
+    if (JSON.stringify(answers) !== JSON.stringify([
+      {id: 'card-1', remembered: false}, {id: 'card-1', remembered: true}
+    ])) throw new Error('Sai kết quả vuốt thẻ');
+    swipe.reset();
+    document.documentElement.dataset.result = 'PASS';
+  } catch (error) {
+    document.documentElement.dataset.result = 'FAIL';
+    document.documentElement.dataset.error = error.message;
+  }
+</script>
+</html>

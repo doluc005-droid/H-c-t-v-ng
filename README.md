@@ -14,6 +14,6 @@ Cài Node.js 24 trở lên, rồi chạy `npm test` hoặc `node --test` tại g
 
 ## Supabase
 
-Các tệp triển khai nằm trong `backend/`. Chạy `schema.sql` và `audio-storage.sql` trong SQL Editor, sau đó triển khai `gemini-edge.ts` dưới tên `gemini`. `config.js` chỉ nhận project URL và publishable key. Đặt `GEMINI_API_KEY` và `ALLOWED_USER_ID` trong Edge Function secrets.
+Các tệp triển khai nằm trong `backend/`. Chạy `schema.sql` và `audio-storage.sql` trong SQL Editor, sau đó triển khai `gemini-edge.ts` dưới tên `gemini` và giữ **Verify JWT bật**. `config.js` chỉ chứa project URL và publishable key Supabase. Cách tạo tài khoản riêng, gắn Gemini key cho từng UID, đổi key và chuyển từ cấu hình cũ được hướng dẫn tại [lexi-v1/README.md](lexi-v1/README.md).
 
 Chi tiết sản phẩm và thao tác được ghi trong [lexi-v1/README.md](lexi-v1/README.md).

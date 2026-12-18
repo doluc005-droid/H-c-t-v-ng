@@ -4,3 +4,20 @@
 
 /* Lexi 1.3 import */
 .bulk-card textarea{font:inherit;display:block;width:100%;padding:13px;border:1px solid #e1dee5;border-radius:13px;resize:vertical;background:white;color:#201e29}.bulk-card input[type=file]{padding:8px;font-size:13px}.bulk-upload{padding:20px;border:2px dashed #c8bffd;border-radius:18px;text-align:center;background:#f6f3ff;color:var(--purple);cursor:pointer}.bulk-upload small{display:block;margin-top:6px}.bulk-file{font-size:13px;margin:8px 0;overflow-wrap:anywhere}.bulk-remove{min-height:36px;padding:6px 12px}.bulk-wide{display:block;width:100%;margin:12px 0}.bulk-actions{display:flex;gap:8px;margin:12px 0;flex-wrap:wrap}.bulk-preview{max-height:55vh;overflow:auto}.bulk-row{display:flex;align-items:flex-start;gap:12px;padding:12px 0;border-bottom:1px solid #eeece8;cursor:pointer;font-weight:400;margin:0}.bulk-row input{width:22px;height:22px;flex:none;accent-color:var(--purple);margin-top:4px}.bulk-row>span{display:grid;gap:5px;min-width:0;overflow-wrap:anywhere}.bulk-row b{font-size:20px}.bulk-row .pill{justify-self:start}.bulk-status{margin-top:10px;font-size:14px;color:var(--purple);font-weight:650}.bulk-entry h2{margin-bottom:4px}.bulk-entry button{flex:none}@media(max-width:420px){.bulk-entry h2{font-size:17px}.bulk-entry button{padding:10px 12px}}
+
+.word-import-list{margin-top:16px;border-top:1px solid #eeece8;max-height:280px;overflow:auto}
+.word-import-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #eeece8}
+.word-import-row>div{min-width:0;overflow-wrap:anywhere}
+.word-import-row small{display:block;font-size:12px;margin-top:3px}
+.word-import-row button{flex:none;padding:8px 12px;font-size:13px}
+.import-error{color:var(--red)}
+.daily-recall h2{margin:0;font-size:19px}
+.daily-recall strong{color:var(--purple);white-space:nowrap}
+.daily-recall progress{display:block;width:100%;height:12px;margin:14px 0 8px;accent-color:var(--purple)}
+.study .flash{position:relative;touch-action:pan-y pinch-zoom;transition:transform .18s ease}
+.study .flash.dragging{transition:none}
+.study .flash.swipe-left::after,.study .flash.swipe-right::after{position:absolute;top:18px;padding:8px 12px;border-radius:12px;color:white;font-weight:800;pointer-events:none}
+.study .flash.swipe-left::after{content:'← Không nhớ';right:18px;background:var(--red)}
+.study .flash.swipe-right::after{content:'Nhớ →';left:18px;background:var(--green)}
+.swipe-instruction{display:block;margin:-3px 0 14px;text-align:center;font-size:12px}
+@media(prefers-reduced-motion:reduce){.study .flash{transition:none}}

@@ -88,6 +88,25 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
     return fresh.length;
   }
 
+  async function findByWord(lang, word) {
+    const normalized = normalizeWord(word);
+    if (!cloud) {
+      const cards = await list();
+      return cards.find(card => card.lang === lang && normalizeWord(card.word) === normalized) || null;
+    }
+
+    const user = getUser();
+    if (!user) throw new Error('Cần đăng nhập để tìm từ vựng.');
+    const {data, error} = await db.from('vocab')
+      .select('id,data')
+      .eq('user_id', user.id)
+      .eq('lang', lang)
+      .eq('word', normalized)
+      .maybeSingle();
+    if (error) throw error;
+    return data ? {...data.data, id: data.id} : null;
+  }
+
   async function remove(id) {
     if (cloud) {
       const user = getUser();
@@ -105,5 +124,5 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
     storage.setItem(STORAGE_KEY, JSON.stringify(cards));
   }
 
-  return {list, save, insertNew, remove};
+  return {list, save, insertNew, findByWord, remove};
 }

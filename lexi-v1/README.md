@@ -12,24 +12,56 @@
 
 Tài liệu: https://docs.github.com/en/pages/quickstart
 
-## 3. Supabase: đồng bộ dữ liệu
+## 3. Supabase: tài khoản và đồng bộ
 
-1. Tạo project tại https://supabase.com/dashboard. Chạy `schema.sql` trong thư mục `backend/` bằng SQL Editor. Bảng `vocab` bật RLS, chỉ cho người dùng đăng nhập đọc/ghi dữ liệu của chính họ.
-2. Authentication → Users → Add user → Create new user. Nhập email, mật khẩu mạnh, bật Auto Confirm User nếu có. Sao chép UUID của user. Có thể tắt Allow new users to sign up trong Auth settings để chỉ dùng cá nhân.
-3. Trong Connect hoặc Project Settings → API Keys, lấy Project URL và publishable key (hoặc legacy anon key). Mở `config.js` trong GitHub → Edit → điền hai giá trị (giữ dấu nháy) → Commit. Không dùng secret key/service_role key.
-4. Khi mở web, đăng nhập bằng tài khoản vừa tạo. Thêm 20 từ mẫu hoặc nhập JSON từ chế độ thử nghiệm. Lưu ý export JSON trước khi chuyển cloud; không tự động gộp dữ liệu local.
-5. Dùng cùng tài khoản trên cả hai thiết bị. Mở mục Hôm nay/Từ điển/Tiến độ hoặc Cài đặt → Làm mới dữ liệu để tải lại. Không nên học cùng một từ đồng thời trên hai thiết bị; v1 sử dụng lần ghi cuối cùng cho cùng một từ. Cần Internet để lưu khi ở cloud.
+1. Tạo project tại https://supabase.com/dashboard. Chạy `backend/schema.sql` bằng SQL Editor. Bảng `vocab` bật RLS, chỉ cho user đăng nhập đọc/ghi dữ liệu của chính mình.
+2. Vào **Authentication → Sign In / Providers** và tắt **Allow new users to sign up** nếu chỉ dùng Lexi với 1–3 người. Sau đó vào **Authentication → Users → Add user**, tạo email và mật khẩu tạm riêng cho từng người, rồi sao chép UUID của họ. Chỉ cấp tài khoản Auth; không mời họ làm thành viên project Supabase.
+3. Vào **Project Settings → API Keys**, lấy Project URL và **publishable key** (hoặc legacy anon key nếu project chưa có key mới). Điền vào `lexi-v1/config.js`. Không dùng Supabase secret key hoặc service_role key trong web.
+4. Người mới đăng nhập Lexi bằng mật khẩu tạm rồi đổi sang mật khẩu riêng trong **Cài đặt → Đổi mật khẩu**. Cùng một tài khoản dùng trên điện thoại và máy tính sẽ thấy cùng kho từ, lịch ôn và audio trong Supabase sau khi tải lại hoặc bấm **Làm mới dữ liệu**. Mỗi tài khoản có kho từ và tiến độ riêng.
+5. Dữ liệu đang ở chế độ local không tự nhập vào cloud. Hãy xuất JSON trước; sau khi đăng nhập cloud, nhập bản sao vào đúng tài khoản cần dùng.
+6. Đồng bộ của v1 là tải lại dữ liệu theo yêu cầu, không cập nhật tức thì giữa hai trang đang mở. Tránh ôn cùng một thẻ đồng thời trên nhiều thiết bị vì lần lưu sau có thể ghi đè lịch ôn trước.
 
 Tài liệu: https://supabase.com/docs/guides/database/postgres/row-level-security
 
-## 4. Gemini: tạo thẻ và đọc
+## 4. Gemini: key riêng theo tài khoản
 
-1. Tạo API key ở https://aistudio.google.com/apikey. Không đưa key vào GitHub, config.js hay gửi qua chat.
-2. Supabase Dashboard → Edge Functions → Deploy a new function → Via Editor (tên mục có thể thay đổi). Đặt tên chính xác `gemini`, thay toàn bộ code index.ts bằng file `backend/gemini-edge.ts`, Deploy.
-3. Edge Functions → Secrets: thêm `GEMINI_API_KEY` (key từ AI Studio), `ALLOWED_USER_ID` (UUID user ở bước 3). Có thể cấu hình `GEMINI_TEXT_MODEL` và `GEMINI_TTS_MODEL` nếu model mặc định không được cấp quyền. Mặc định `gemini-3.8-flash` và `gemini-3.8-flash-tts`, dùng Interactions API. Nếu gateway báo 401 dù đã đăng nhập, tắt Verify JWT ở function và thử lại: code function luôn xác thực access token bằng Supabase Auth và đối chiếu ALLOWED_USER_ID trước khi gọi Gemini. Không xóa bước kiểm tra trong code.
-4. Chạy `backend/audio-storage.sql` để thiết lập bucket riêng và policy theo UID. Mở web, thêm thẻ rồi bấm nút nghe. Audio cloud được cache ở Supabase và trên thiết bị. Thẻ cũ tạo audio khi nghe lần đầu. Xem usage để kiểm soát quota/billing Gemini.
+Gemini key được giữ trong Supabase Edge Function Secrets, không đặt trong `config.js`, HTML, localStorage hay Git. Mỗi tài khoản cần một Gemini key riêng. Người dùng tạo key trong [Google AI Studio](https://aistudio.google.com/apikey); chủ ứng dụng nhập key vào Supabase Dashboard một lần. Sau đó người dùng chỉ cần đăng nhập Lexi. Nên mỗi người dùng Google Cloud project riêng để theo dõi quota/chi phí riêng.
 
-Tài liệu: https://supabase.com/docs/guides/functions/quickstart-dashboard ; https://ai.google.dev/gemini-api/docs/speech-generation ; https://ai.google.dev/gemini-api/docs/structured-output
+### Cài Gemini key cho một tài khoản
+
+1. Chủ ứng dụng mở **Supabase Dashboard → Edge Functions → Secrets**. Lấy UUID đúng của người dùng từ **Authentication → Users**.
+2. Thêm đúng cặp secret còn trống, ví dụ người đầu tiên:
+   - `LEXI_GEMINI_UID_1` = UUID của tài khoản Lexi.
+   - `LEXI_GEMINI_KEY_1` = Gemini API key của người này.
+3. Thêm người thứ hai bằng cặp `_2`; người thứ ba dùng cặp `_3`. Tên UID và KEY phải cùng số. Không gán một key cho hai UID; function sẽ từ chối cấu hình trùng.
+4. Người dùng làm mới trang rồi mở **Cài đặt → Gemini**. Màn hình hiện **AI đã được kích hoạt** khi key khớp UID. Tạo thẻ, lọc bài đọc và tạo audio đều chạy qua key đó.
+5. Để đổi/thu hồi key, chủ ứng dụng sửa hoặc xóa secret `LEXI_GEMINI_KEY_n` trong Dashboard; cần cập nhật key mới vào Google AI Studio của chính người dùng. Để chặn AI riêng một tài khoản, xóa cặp secret UID/KEY của slot đó. Không xóa key của người khác.
+
+### Chuyển tài khoản hiện tại sang slot 1
+
+Bản hiện tại còn dùng hai secret `ALLOWED_USER_ID` và `GEMINI_API_KEY`. Function mới tạm giữ quyền AI cho đúng UID cũ để không ngắt dịch vụ. Sau khi đã thêm và kiểm tra `LEXI_GEMINI_UID_1` cùng `LEXI_GEMINI_KEY_1`, có thể xóa hai secret cũ trong Dashboard. Key cũ không thể xem lại từ Supabase; nếu không còn giữ nó, hãy tạo key mới trong AI Studio rồi cập nhật slot 1.
+
+Không gửi Gemini key lên GitHub, vào ô nhập trong app hoặc trong chat nhóm. Vì chủ project có quyền quản lý Secrets, chỉ đưa key cho người chủ ứng dụng mà bạn tin tưởng, qua kênh riêng an toàn. Chủ ứng dụng không được ghi key vào tài liệu hoặc log. Key cá nhân vẫn có thể được dùng trực tiếp ở nơi khác nếu người khác biết giá trị key.
+
+### Triển khai function
+
+Triển khai `backend/gemini-edge.ts` dưới tên `gemini` tại **Supabase Dashboard → Edge Functions** và giữ **Verify JWT bật**. Function xác minh access token với Supabase Auth rồi chỉ chọn key có UID khớp user đã xác thực. Không tắt Verify JWT để xử lý lỗi đăng nhập; kiểm tra URL, publishable key và phiên đăng nhập thay vào đó.
+
+Đặt `GEMINI_TEXT_MODEL` hoặc `GEMINI_TTS_MODEL` chỉ khi cần chọn model khác. Theo dõi quota/chi phí tại Google AI Studio của từng người. Gemini key chỉ được giới hạn theo tài khoản khi gọi qua Lexi; ai biết raw key vẫn có thể gọi trực tiếp API Gemini.
+
+### Khôi phục function nếu bản mới gặp lỗi
+
+Supabase Dashboard Editor hiện không có lịch sử phiên bản hoặc nút rollback. Trước lần deploy sau, lưu source đang chạy vào Git hoặc một bản sao riêng. Nếu bản mới lỗi, triển khai lại source tốt gần nhất dưới đúng tên `gemini`, giữ **Verify JWT bật**, rồi kiểm tra đăng nhập và trạng thái AI. Không xóa `ALLOWED_USER_ID` / `GEMINI_API_KEY` cũ cho đến khi slot 1 chạy ổn định.
+
+Tài liệu: https://supabase.com/docs/guides/functions/quickstart-dashboard ; https://supabase.com/docs/guides/functions/secrets ; https://aistudio.google.com/docs/api-key ; https://ai.google.dev/gemini-api/docs/speech-generation ; https://ai.google.dev/gemini-api/docs/structured-output
+
+### Thêm từ và học trên web
+
+Trong **Từ điển**, gõ một từ và nhấn Enter. Ô nhập sẵn sàng ngay cho từ kế tiếp. Danh sách bên dưới cho biết từ nào đang chờ Gemini, đang lưu, đã lưu hoặc cần thử lại. Đợi trạng thái **Đã lưu** trước khi đóng tab. Từ đã lưu đồng bộ trong cùng tài khoản sau khi thiết bị khác làm mới dữ liệu.
+
+Thẻ chữ được lưu trước. Khi bấm loa của từ hoặc câu ví dụ lần đầu, Gemini tạo đoạn âm thanh đó và lưu vào kho riêng của tài khoản. Những lần nghe sau sử dụng bản đã lưu. Nếu Gemini hoặc mạng báo lỗi, dùng nút **Thử tạo lại** hoặc **Thử lưu lại** ngay trên dòng từ đó.
+
+Khi học, mở nghĩa rồi vuốt thẻ sang trái để chọn **Không nhớ**, sang phải để chọn **Nhớ**. Hai nút bên dưới thẻ cũng dùng được. Thanh **Đã tích Nhớ hôm nay** tính mỗi từ đã chọn **Nhớ** một lần trong ngày địa phương, kể cả khi đã ôn từ đó nhiều lượt.
 
 ## 5. Thuật toán ôn
 

@@ -40,6 +40,39 @@
     root.querySelector('#bulk-save').click();
     await waitFor(() => closed || root.querySelector('[role="alert"]'));
     if (!closed || saved.length !== 1 || saved[0].word !== 'resilient') throw new Error('Không lưu được từ đã chọn');
+
+    closed = false;
+    saved = [];
+    let calls = 0;
+    let finishOldRequest;
+    mountBulk(root, {
+      ai: async () => {
+        calls++;
+        if (calls === 1) return {cards: [card], more: false};
+        if (calls === 2) return new Promise(resolve => { finishOldRequest = resolve; });
+        return {cards: [], more: false};
+      },
+      getKnown: () => [],
+      saveCards: async cards => { saved = cards; return cards.length; },
+      close: () => { closed = true; }
+    });
+    const longText = 'resilient '.repeat(1400);
+    const longInput = root.querySelector('#bulk-text');
+    longInput.value = longText;
+    longInput.dispatchEvent(new Event('input', {bubbles: true}));
+    root.querySelector('#bulk-analyze').click();
+    await waitFor(() => calls === 2 && root.querySelector('#bulk-stop'));
+    root.querySelector('#bulk-stop').click();
+    if (!root.textContent.includes('resilient')) throw new Error('Dừng phân tích làm mất kết quả đoạn đầu');
+    finishOldRequest({cards: [card], more: false});
+    await new Promise(resolve => setTimeout(resolve, 20));
+    root.querySelector('#bulk-resume').click();
+    await waitFor(() => root.querySelector('#bulk-save:not(:disabled)'));
+    root.querySelector('#bulk-save').click();
+    await waitFor(() => closed || root.querySelector('[role="alert"]'));
+    if (!closed || saved.length !== 1 || saved[0].word !== 'resilient') {
+      throw new Error('Không giữ được từ đã lọc sau khi dừng và tiếp tục');
+    }
     document.documentElement.dataset.result = 'PASS';
   } catch (error) {
     document.documentElement.dataset.result = 'FAIL';
