@@ -1,6 +1,6 @@
 # Kế hoạch cải thiện nhập từ, theo dõi số từ đã nhớ và vuốt thẻ trong Lexi
 
-**Trạng thái** — Đã duyệt và đã triển khai mã trong workspace. Bộ kiểm thử Node đạt 16/16; kiểm thử luồng nhập tài liệu và vuốt thẻ trên Chrome đều đạt. Các ô kiểm bên dưới là tiêu chí nghiệm thu chức năng. Còn cần thử bằng tài khoản Supabase thật trên trình duyệt và phát hành web.
+**Trạng thái** — Đã triển khai và phát hành bản 1.4.0 trên GitHub Pages. Bộ kiểm thử Node đạt 16/16; kiểm thử luồng nhập tài liệu và vuốt thẻ trên Chrome đều đạt. Chrome đã tải được giao diện đăng nhập của trang công khai. Các ô kiểm bên dưới là tiêu chí nghiệm thu chức năng. Còn cần người dùng thử luồng đăng nhập, Gemini và lưu dữ liệu bằng tài khoản Supabase thật.
 
 | Thao tác | Kết quả cần đạt |
 | --- | --- |

@@ -8,7 +8,7 @@
 
 1. Đẩy cấu trúc repo lên GitHub. Không chuyển riêng nội dung `lexi-v1/` ra gốc.
 2. Vào Settings → Pages → Build and deployment → Deploy from a branch, chọn `main` và thư mục `/ (root)`.
-3. Mở `https://<user>.github.io/<repo>/lexi-v1/`. Trên Safari, Share → Add to Home Screen để cài web app. Cloud và Gemini cần Internet.
+3. Mở https://doluc005-droid.github.io/H-c-t-v-ng/lexi-v1/. Trên Safari, Share → Add to Home Screen để cài web app. Cloud và Gemini cần Internet.
 
 Tài liệu: https://docs.github.com/en/pages/quickstart
 
