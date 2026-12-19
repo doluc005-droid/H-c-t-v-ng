@@ -18,12 +18,30 @@ await assert.rejects(callGemini({db:{auth:{getSession:async()=>({data:{session:n
 let mismatchedFetches=0;
 await assert.rejects(callGemini({db,config,user:{id:'other'},fetcher:async()=>{mismatchedFetches++;return {ok:true,json:async()=>({})}}},{}),/Tài khoản đăng nhập đã thay đổi/);
 assert.equal(mismatchedFetches,0,'a session for another UID must not call Gemini');
-await assert.rejects(callGemini({db,config,user:{id:'u'},fetcher:async()=>({
+let rateError;
+try{await callGemini({db,config,user:{id:'u'},fetcher:async()=>({
   ok:false,status:429,json:async()=>({error:'Hết hạn mức'})
-})},{}),error=>error.status===429&&/Hết hạn mức/.test(error.message));
+})},{});}catch(error){rateError=error;}
+assert.equal(rateError.status,429);
+assert.equal(rateError.code,'RATE_UNKNOWN');
+assert.equal(rateError.retryable,true);
+assert.ok(rateError.retryAfterMs>=60000);
 await assert.rejects(callGemini({db,config,user:{id:'u'},fetcher:async()=>({
   ok:false,status:502,json:async()=>{throw new Error('HTML response');}
 })},{}),error=>error.status===502);
+let gatewayError;
+try{await callGemini({db,config,user:{id:'u'},fetcher:async()=>({
+  ok:false,status:546,json:async()=>{throw new Error('Edge gateway HTML');}
+})},{});}catch(error){gatewayError=error;}
+assert.equal(gatewayError.code,'EDGE_LIMIT');
+assert.equal(gatewayError.retryable,true);
+assert.ok(gatewayError.retryAfterMs>=60000);
+let serviceError;
+try{await callGemini({db,config,user:{id:'u'},fetcher:async()=>({
+  ok:false,status:503,json:async()=>{throw new Error('non JSON Supabase error');}
+})},{});}catch(error){serviceError=error;}
+assert.equal(serviceError.message,'Dịch vụ tạm gián đoạn.');
+assert.equal(serviceError.retryable,false,'an unclassified 503 must not trigger blind retries');
 const signal=new AbortController();
 signal.abort();
 await assert.rejects(callGemini({db,config,user:{id:'u'},fetcher:async()=>{

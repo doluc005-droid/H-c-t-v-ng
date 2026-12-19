@@ -102,3 +102,27 @@ test('pauses after quota failure and ignores a result after account disposal', a
   await settle();
   assert.equal(inserted, 2);
 });
+
+test('reports a shared AI cooldown to the queue and pauses before the next word', async () => {
+  let attempts = 0;
+  const queue = createWordImportQueue({
+    hasWord: () => false,
+    generate: async (_input, {onWait}) => {
+      attempts++;
+      onWait({code: 'EDGE_LIMIT', retryAt: null, manual: true});
+      throw Object.assign(new Error('Edge Function đang bận.'), {
+        code: 'EDGE_LIMIT', retryable: true
+      });
+    },
+    insert: async () => 'saved',
+    onChange() {}
+  });
+  queue.enqueue({word: 'first', lang: 'en'});
+  queue.enqueue({word: 'second', lang: 'en'});
+  await settle();
+  assert.equal(attempts, 1);
+  assert.equal(queue.snapshot().paused, true);
+  assert.equal(queue.snapshot().rows[0].status, 'error');
+  assert.equal(queue.snapshot().rows[1].status, 'queued');
+  assert.equal(queue.snapshot().wait, null);
+});

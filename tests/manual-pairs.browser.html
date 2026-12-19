@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Lexi manual pair import regression</title>
+<div id="fixture"></div>
+<script type="module">
+  import {mountPairs} from '../lexi-v1/src/features/manual-import/pairs-view.mjs';
+
+  const root = document.querySelector('#fixture');
+  const known = new Set(['already']);
+  const savedBatches = [];
+  let loseFirstResponse = true;
+
+  async function waitFor(predicate) {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw new Error('Hết thời gian chờ nhập cặp từ–nghĩa');
+  }
+
+  try {
+    const view = mountPairs(root, {
+      getKnownWords: lang => lang === 'en' ? [...known] : [],
+      savePairs: async batch => {
+        savedBatches.push(batch);
+        if (loseFirstResponse) {
+          loseFirstResponse = false;
+          throw new Error('Mất phản hồi giả lập');
+        }
+        for (const card of batch) known.add(card.word);
+        return {added: batch.length, duplicates: 0, refreshNeeded: false};
+      },
+      close() {}
+    });
+
+    const input = root.querySelector('#pairs-text');
+    input.value = 'first, nghĩa một\nmissing meaning\nalready - đã tồn tại\nsecond - nghĩa hai';
+    input.dispatchEvent(new Event('input', {bubbles: true}));
+    if (!root.textContent.includes('Dòng 2')) throw new Error('Không chỉ rõ dòng thiếu nghĩa');
+    if (!root.textContent.includes('Từ này đã có trong từ điển')) throw new Error('Không chỉ rõ từ trùng');
+    const ready = [...root.querySelectorAll('[data-pair-check]')];
+    if (ready.length !== 2) throw new Error('Không chỉ hiện hai dòng hợp lệ để chọn');
+    ready[1].click();
+    root.querySelector('#pairs-save').click();
+    await waitFor(() => root.querySelector('#pairs-retry'));
+    const firstIds = savedBatches[0].map(card => card.id);
+    root.querySelector('#pairs-retry').click();
+    await waitFor(() => root.textContent.includes('Đã lưu 1 từ'));
+    if (savedBatches[1].map(card => card.id).join() !== firstIds.join()) {
+      throw new Error('Thử lưu lại đã tạo UUID khác');
+    }
+    if (savedBatches[1].length !== 1 || savedBatches[1][0].word !== 'first') {
+      throw new Error('Đã lưu sai số từ được chọn');
+    }
+    if (savedBatches[1][0].ipa !== '' || savedBatches[1][0].example !== '') {
+      throw new Error('Thiếu trường trống an toàn cho thẻ thủ công');
+    }
+
+    const changedInput = root.querySelector('#pairs-text');
+    changedInput.value = 'first, nghĩa một\nfixed, nghĩa mới\nalready - đã tồn tại\nsecond - nghĩa hai';
+    changedInput.dispatchEvent(new Event('input', {bubbles: true}));
+    const next = [...root.querySelectorAll('[data-pair-check]')];
+    if (next.length !== 2) throw new Error('Không thể sửa dòng thiếu nghĩa');
+    if (next.find(check => check.closest('[data-pair-row]').textContent.includes('second')).checked) {
+      throw new Error('Đã mất lựa chọn bỏ chọn dòng thứ hai');
+    }
+    root.querySelector('#pairs-save').click();
+    await waitFor(() => root.textContent.includes('Đã lưu 1 từ'));
+    if (savedBatches[2].length !== 1 || savedBatches[2][0].word !== 'fixed') {
+      throw new Error('Không giữ được dòng đã sửa hoặc bỏ chọn');
+    }
+    view.dispose();
+    document.documentElement.dataset.result = 'PASS';
+  } catch (error) {
+    document.documentElement.dataset.result = 'FAIL';
+    document.documentElement.dataset.error = error.message;
+  }
+</script>
+</html>

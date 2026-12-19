@@ -1,9 +1,11 @@
-import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.4.0';
+import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.6.0';
+import {mountPairs} from './src/features/manual-import/pairs-view.mjs?v=1.6.0';
 import {dayStart, scheduled, forDay, dailyPlan, dailyRecallProgress, recallPercent, nextScheduled} from './src/domain/study-plan.mjs?v=1.4.0';
-import {createWordImportQueue} from './src/features/word-import/queue.mjs';
+import {createWordImportQueue} from './src/features/word-import/queue.mjs?v=1.6.0';
+import {createTextRunner} from './src/features/word-import/text-runner.mjs?v=1.6.0';
 import {bindStudySwipe} from './src/features/study-swipe.mjs';
 import {createAudioCache} from './src/services/audio-cache.mjs';
-import {callGemini} from './src/services/gemini.mjs?v=1.4.0';
+import {callGemini} from './src/services/gemini.mjs?v=1.6.0';
 import {DAY, TARGET, retention, nextReview, plan} from './src/domain/scheduler.mjs';
 import {seed} from './src/data/seed.mjs';
 import {createCard,normalizeWord} from './src/domain/cards.mjs';
@@ -15,7 +17,7 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let db, user, cards=[], tab='today', queue=[], cursor=0, revealed=false, busy=false, toastTimer, filter='', langFilter='all', audioCtx, geminiStatus='idle', geminiStatusOwner=null, geminiStatusMessage='', geminiStatusRequest=0, accountGeneration=0, accountLoading=false, accountLoadError='', accountLoadPromise=Promise.resolve();
 const storage='lexi-v1-cards';
 let audioCache, audioCacheOwner;
-let wordImport, wordImportOwner, bulkView, vocabRevision=0, swipe, recallTimer;
+let wordImport, wordImportOwner, textRunner, textRunnerOwner, bulkView, pairsView, vocabRevision=0, swipe, recallTimer;
 let calendarOffset=0, calendarWeek=0, calendarAll=false, sessionMode='review';
 const currentPlan=()=>dailyPlan(cards,Date.now(),cfg.dailyNew||10,cfg.dailyReview||50);
 const captureAccountScope=()=>({owner:user,generation:accountGeneration});
@@ -32,10 +34,11 @@ async function verifyCurrentAccount(scope){
 
 function wordImportView(){
   if(!wordImport)return '';
-  const {rows,paused}=wordImport.snapshot();
+  const {rows,paused,wait}=wordImport.snapshot();
   if(!rows.length)return '';
   const labels={queued:'Đang chờ',generating:'Đang tạo nội dung…',saving:'Đang lưu…',saved:'Đã lưu',duplicate:'Đã có trong kho',error:'Cần thử lại'};
-  return `<div class="word-import-list" role="status" aria-live="polite">${paused?'<p class="notice">Đã tạm dừng vì lỗi tài khoản hoặc hạn mức AI. Thử lại một từ sau khi xử lý nguyên nhân.</p>':''}${rows.map(row=>`<div class="word-import-row"><div><b>${esc(row.word)}</b> <small>${row.lang==='zh'?'中文':'English'} · ${labels[row.status]}</small>${row.slow?'<small>Gemini đang phản hồi chậm…</small>':''}${row.error?`<small class="import-error">${esc(row.error)}</small>`:''}</div>${row.status==='error'?`<button type="button" data-action="retry-word-import" data-id="${row.id}">${row.cardReady?'Thử lưu lại':'Thử tạo lại'}</button>`:''}</div>`).join('')}</div>`;
+  const waiting=wait?.manual?'<p class="notice">AI đang tạm dừng sau hai lần thử. Từ hiện tại và các từ phía sau vẫn được giữ.</p><button type="button" data-action="resume-ai">Tiếp tục hàng chờ</button>':wait?.retryAt?`<p class="notice" role="status">Gemini đang chờ; Lexi tự tiếp tục lúc ${esc(new Date(wait.retryAt).toLocaleString('vi-VN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}.</p>`:'';
+  return `<div class="word-import-list" role="status" aria-live="polite">${waiting}${paused?'<p class="notice">Hàng chờ đã tạm dừng. Kiểm tra lỗi bên dưới hoặc thử lại từ hiện tại.</p>':''}${rows.map(row=>`<div class="word-import-row"><div><b>${esc(row.word)}</b> <small>${row.lang==='zh'?'中文':'English'} · ${labels[row.status]}</small>${row.slow?'<small>Gemini đang phản hồi chậm…</small>':''}${row.error?`<small class="import-error">${esc(row.error)}</small>`:''}</div>${row.status==='error'?`<button type="button" data-action="retry-word-import" data-id="${row.id}">${row.cardReady?'Thử lưu lại':'Thử tạo lại'}</button>`:''}</div>`).join('')}</div>`;
 }
 
 function updateWordImportView(){
@@ -49,11 +52,20 @@ function getWordImport(){
   wordImportOwner=scope;
   wordImport=createWordImportQueue({
     hasWord:({word,lang})=>cards.some(card=>card.lang===lang&&norm(card.word)===norm(word)),
-    generate:({word,lang},{signal})=>ai({action:'card',word,lang},{owner:scope.owner,signal,timeoutMs:45000}),
+    generate:({word,lang},options)=>getTextRunner().run({action:'card',word,lang},{...options,timeoutMs:45000}),
     insert:card=>insertWordCard(card,scope),
     onChange:updateWordImportView
   });
   return wordImport;
+}
+
+function getTextRunner(){
+  if(textRunner&&textRunnerOwner?.generation===accountGeneration)return textRunner;
+  textRunner?.dispose();
+  const scope=captureAccountScope();
+  textRunnerOwner=scope;
+  textRunner=createTextRunner({send:(body,options)=>ai(body,{...options,owner:scope.owner})});
+  return textRunner;
 }
 
 async function insertWordCard(card,scope){
@@ -163,7 +175,9 @@ async function changeAccount(nextUser){
   const nextId=nextUser?.id??null;
   if((user?.id??null)===nextId)return accountLoading?accountLoadPromise:undefined;
   wordImport?.dispose();wordImport=null;wordImportOwner=null;
+  textRunner?.dispose();textRunner=null;textRunnerOwner=null;
   bulkView?.dispose();bulkView=null;
+  pairsView?.dispose();pairsView=null;
   swipe?.reset();
   vocabRevision++;
   const generation=++accountGeneration;
@@ -212,10 +226,10 @@ function calendar(){const now=Date.now(),list=calendarAll?scheduled(cards):forDa
 function showCalendar(){render();document.getElementById('review-calendar')?.scrollIntoView({block:'start'});}
 
 function levels(){return ['A1','A2','B1','B2','C1','C2','HSK1','HSK2','HSK3','HSK4','HSK5','HSK6'].filter(l=>l[0]!=='H'||cards.some(c=>c.level===l)).map(l=>{const a=cards.filter(c=>c.level===l),n=a.filter(mature).length;return `<div class="level"><span class="pill">${l}</span><div><div class="between"><b>${l.startsWith('HSK')?'Tiếng Trung':({A1:'Mới bắt đầu',A2:'Sơ cấp',B1:'Trung cấp',B2:'Trung cao cấp',C1:'Cao cấp',C2:'Thành thạo'}[l])}</b><small>${n} / ${a.length}</small></div>${bar(a.length?n/a.length*100:0)}</div></div>`}).join('')}
-function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
+function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk'||tab==='pairs');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
 function today(){const p=currentPlan(),now=new Date(),learned=cards.filter(mature).length;return `<header class="top"><div><small>${esc(now.toLocaleDateString('vi-VN',{weekday:'long',day:'numeric',month:'long'}))}</small><h1>Chào ${now.getHours()<12?'buổi sáng':now.getHours()<18?'buổi chiều':'buổi tối'}</h1></div><button class="icon" data-action="settings" aria-label="Cài đặt">⚙</button></header><section class="hero"><b>Ôn bắt buộc hôm nay</b><h2>${p.today.length} từ</h2><b>${p.ready.length} đã đến hạn · ${p.later.length} đến hạn sau</b><p>${p.ready.length?'Ưu tiên ôn những từ đã đến hạn.':p.later.length?'Chưa đến giờ ôn các từ còn lại.':'Không còn từ phải ôn hôm nay.'}</p><button data-action="start" data-id="review" ${p.ready.length?'':'disabled'}>▶ Ôn ${p.batch.length} từ đến hạn</button><p class="plan-note">Đã ôn hôm nay: ${p.reviewed} từ khác nhau · Có thể chia nhiều phiên.</p></section>${dailyRecallView()}<section class="card new-plan"><div class="between"><h2>Học từ mới</h2><span class="pill">Tự chọn</span></div><div class="between"><div><b>Đề xuất hôm nay</b><p class="muted">Đã học mới ${p.introduced} từ · ${p.fresh.length} từ chưa học trong kho</p></div><strong class="plan-number">${p.recommended.length}</strong></div><button class="primary" data-action="start" data-id="new" ${p.recommended.length&&!p.ready.length?'':'disabled'}>Học ${p.recommended.length} từ mới đề xuất</button><button data-action="start" data-id="extra" ${p.extra.length&&!p.ready.length&&!p.recommended.length?'':'disabled'}>+ Học thêm ${p.extra.length} từ</button><small>${p.ready.length?'Hoàn thành các từ đã đến hạn trước.':p.recommended.length?'Hoàn thành nhóm đề xuất trước khi học thêm.':p.fresh.length?'Học thêm ngoài chỉ tiêu nếu bạn muốn.':'Thêm từ vào từ điển để tiếp tục học.'}</small></section><div class="stats">${stat('♨',streak(),'ngày liên tiếp')}${stat('✦',learned,'đã củng cố')}${stat('▤',cards.length-learned,'còn lại')}</div>${calendar()}<section class="card"><div class="between"><h2>Hành trình học</h2><small>${cards.length} từ</small></div>${levels()}<small>Cấp độ là nhãn tham khảo, không phải chứng nhận CEFR/HSK.</small></section>${!cards.length?'<button class="primary" data-action="seed">Thêm 20 từ mẫu</button>':''}`}
 
-function dict(){return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><h2>Thêm từ mới với Gemini</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">✦ Tạo thẻ và lưu</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">AI tạo nghĩa, phiên âm, định nghĩa và ví dụ. Giọng đọc được tạo và lưu khi bạn bấm loa lần đầu. ${cloud?'':'Cần cấu hình cloud để dùng Gemini.'}</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><div class="between"><h2>Kho từ vựng</h2><small id="dict-count">${cards.length} từ</small></div><input id="search" placeholder="Tìm từ hoặc nghĩa…" value="${esc(filter)}"><select id="lang-filter" style="margin-top:10px"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select><div id="word-list">${wordList()}</div></section>`}
+function dict(){return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><div class="between"><div><h2>Thêm nhanh từ vựng</h2><small>Dán danh sách từ và nghĩa, không cần chờ AI</small></div><button class="primary" data-action="pairs">Dán danh sách</button></div></section><section class="card"><h2>Thêm từ mới với Gemini</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">✦ Tạo thẻ và lưu</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">AI tạo nghĩa, phiên âm, định nghĩa và ví dụ. Giọng đọc được tạo và lưu khi bạn bấm loa lần đầu. ${cloud?'':'Cần cấu hình cloud để dùng Gemini.'}</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><div class="between"><h2>Kho từ vựng</h2><small id="dict-count">${cards.length} từ</small></div><input id="search" placeholder="Tìm từ hoặc nghĩa…" value="${esc(filter)}"><select id="lang-filter" style="margin-top:10px"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select><div id="word-list">${wordList()}</div></section>`}
 function wordList(){const a=cards.filter(c=>(langFilter==='all'||langFilter===c.lang)&&norm(c.word+' '+c.meaning).includes(norm(filter)));return a.length?a.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button></div>`).join(''):'<p class="muted">Không có từ phù hợp.</p>'}
 function progress(){const learned=cards.filter(mature).length, studied=cards.filter(c=>c.last_review).length, h=allHistory().filter(h=>Date.parse(h.at)>Date.now()-7*DAY), acc=h.length?Math.round(h.filter(x=>x.remembered).length/h.length*100)+'%':'—';const pct=cards.length?Math.round(1000*learned/cards.length)/10:0;return `<h1>Tiến độ</h1><section class="card"><div class="between"><svg width="112" viewBox="0 0 110 110"><circle cx="55" cy="55" r="44" fill="none" stroke="#efede8" stroke-width="11"/><circle cx="55" cy="55" r="44" fill="none" stroke="#5744ed" stroke-width="11" stroke-dasharray="${2*Math.PI*44*pct/100} ${2*Math.PI*44}" transform="rotate(-90 55 55)"/><text x="55" y="60" text-anchor="middle" font-size="21" font-weight="bold" fill="#201e29">${pct}%</text></svg><div><h2>${learned} / ${cards.length}</h2><p class="muted">Đã củng cố (≥3 lần nhớ liên tiếp và lịch ôn ≥5 ngày)</p></div></div><div class="stats">${stat('✓',studied,'đã học')}${stat('↻',studied-learned,'đang ôn')}${stat('◎',acc,'chính xác 7 ngày')}</div></section><section class="card"><h2>Đường cong lãng quên</h2>${curve()}<small><span style="color:#e94b55">●</span> Không ôn &nbsp; <span style="color:#5744ed">●</span> Có ôn &nbsp; <span style="color:#119c6b">●</span> Mục tiêu 90%</small><p>Mô hình minh họa hàm mũ với lịch ôn tăng dần khi nhớ đúng, giảm khi quên. Đây không phải phép đo trí nhớ thực tế.</p></section>${calendar()}<button data-action="export">Xuất dữ liệu JSON</button>`}
 function curve(){const W=320,H=180,X=28,Y=10,w=282,h=143;const point=(d,r)=>`${(X+d/30*w).toFixed(1)},${(Y+(1-r)*h).toFixed(1)}`;let red=[],blue=[],last=0,interval=1,stable=interval/-Math.log(TARGET);for(let d=0;d<=30;d+=.1){red.push(point(d,retention(d,stable)));}for(let d=0;d<=30;d+=.1){if(d-last>=interval-0.0001){blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))));last=d;interval=Math.round(interval*2.2);blue.push(point(d,1))}else blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))))}return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ minh họa đường cong lãng quên">${[1,.75,.5,.25,0].map(v=>`<line x1="${X}" y1="${Y+(1-v)*h}" x2="310" y2="${Y+(1-v)*h}" stroke="#eeece8"/><text x="23" y="${Y+(1-v)*h+3}" font-size="8" fill="#777482" text-anchor="end">${100*v}%</text>`).join('')}<line x1="${X}" y1="${Y+.1*h}" x2="310" y2="${Y+.1*h}" stroke="#119c6b" stroke-dasharray="4 3"/><polyline points="${red.join(' ')}" fill="none" stroke="#e94b55" stroke-width="2.5"/><polyline points="${blue.join(' ')}" fill="none" stroke="#5744ed" stroke-width="2.5"/>${[0,10,20,30].map(d=>`<text x="${X+d/30*w}" y="170" font-size="9" text-anchor="${d===30?'end':'middle'}" fill="#777482">${d} ngày</text>`).join('')}</svg>`}
@@ -252,7 +266,7 @@ function render(){
   renderNav();
   if(accountLoading){nav.classList.add('hidden');root.innerHTML='<section class="card"><p role="status">Đang tải dữ liệu tài khoản…</p></section>';return;}
   if(accountLoadError){nav.classList.add('hidden');root.innerHTML=`<section class="card"><p role="alert">Không tải được dữ liệu tài khoản: ${esc(accountLoadError)}</p><button data-action="retry-account-load">Thử lại</button> <button data-action="logout">Đăng xuất</button></section>`;return;}
-  root.innerHTML=tab==='login'?login():tab==='study'?study():tab==='dict'?dict():tab==='progress'?progress():tab==='settings'?settings():today();
+  root.innerHTML=tab==='login'?login():tab==='study'?study():tab==='dict'?dict():tab==='pairs'?'':tab==='progress'?progress():tab==='settings'?settings():today();
   window.scrollTo(0,0);
   prefetchStudy();
 }
@@ -324,6 +338,62 @@ async function saveBulk(items,scope=captureAccountScope()){
   try{await load();}catch{say('Đã lưu từ, cần làm mới để xem kho từ.');}
   return inserted;
 }
+async function saveManualPairs(batch,scope=captureAccountScope(),{retry=false}={}){
+  if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+  const store=getVocabStore(scope.owner),keyOf=card=>`${card.lang}:${norm(card.word)}`;
+  let alreadyAdded=0,duplicates=0,toInsert=batch;
+  if(retry){
+    const latest=await store.list();
+    if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+    const byKey=new Map(latest.map(card=>[keyOf(card),card]));
+    toInsert=[];
+    for(const card of batch){
+      const existing=byKey.get(keyOf(card));
+      if(!existing)toInsert.push(card);
+      else if(existing.id===card.id)alreadyAdded++;
+      else duplicates++;
+    }
+  }
+  if(toInsert.length){
+    await verifyCurrentAccount(scope);
+    try{
+      const inserted=await store.insertNew(toInsert);
+      if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+      alreadyAdded+=inserted;
+      duplicates+=toInsert.length-inserted;
+    }catch(cause){
+      if(!isCurrentAccount(scope))throw cause;
+      const latest=await store.list();
+      if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+      const byKey=new Map(latest.map(card=>[keyOf(card),card]));
+      const missing=[];
+      for(const card of toInsert){
+        const existing=byKey.get(keyOf(card));
+        if(!existing)missing.push(card);
+        else if(existing.id===card.id)alreadyAdded++;
+        else duplicates++;
+      }
+      if(missing.length){
+        await verifyCurrentAccount(scope);
+        const inserted=await store.insertNew(missing);
+        if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+        alreadyAdded+=inserted;
+        duplicates+=missing.length-inserted;
+      }
+    }
+  }
+  if(alreadyAdded+duplicates<batch.length)throw Error('Chưa xác nhận lưu đủ danh sách. Hãy thử lưu lại.');
+  vocabRevision++;
+  try{
+    const refreshed=await load();
+    if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+    if(!refreshed)throw Error('Chưa làm mới được kho từ.');
+  }catch(cause){
+    if(!isCurrentAccount(scope))throw cause;
+    return {added:alreadyAdded,duplicates,refreshNeeded:true};
+  }
+  return {added:alreadyAdded,duplicates,refreshNeeded:false};
+}
 async function add(c){
   const fields=['ipa','pos','meaning','definition','example','translation','level'];
   c={...c,word:String(c.word??'').trim()};
@@ -349,6 +419,7 @@ document.addEventListener('click',event=>{
   if(action==='settings'){tab='settings';render();void refreshGeminiStatus();return;}
   if(action==='ai-status'){void refreshGeminiStatus();return;}
   if(action==='retry-word-import'){wordImport?.retry(id);return;}
+  if(action==='resume-ai'){textRunner?.resume();return;}
   if(action==='grade'){void gradeStudyCard(button.dataset.cardId,id==='1');return;}
   void locked(async()=>{
     switch(action){
@@ -357,13 +428,32 @@ document.addEventListener('click',event=>{
         if(cloud&&id!=='study')await load();
         render();
         break;
+      case 'pairs':{
+        const scope=captureAccountScope();
+        if(cloud)await load();
+        await verifyCurrentAccount(scope);
+        pairsView?.dispose();
+        tab='pairs';renderNav();window.scrollTo(0,0);
+        pairsView=mountPairs(root,{
+          getKnownWords:lang=>cards.filter(card=>card.lang===lang).map(card=>card.word),
+          savePairs:(batch,options)=>saveManualPairs(batch,scope,options),
+          close:()=>{
+            pairsView?.dispose();pairsView=null;
+            if(!isCurrentAccount(scope))return;
+            tab='dict';render();
+          }
+        });
+        break;
+      }
       case 'bulk':{
         if(!cloud||!user)throw Error('Cần đăng nhập để nhập từ bằng AI.');
         await load();
         const scope=captureAccountScope();
+        const runner=getTextRunner();
         tab='bulk';renderNav();window.scrollTo(0,0);
         bulkView=mountBulk(root,{
-          ai:(body,options)=>ai(body,{...options,owner:scope.owner}),
+          ai:(body,options)=>runner.run(body,options),
+          resumeAI:()=>runner.resume(),
           getKnown:()=>cards.filter(item=>item.lang==='en').map(item=>item.word),
           saveCards:items=>saveBulk(items,scope),
           close:message=>{

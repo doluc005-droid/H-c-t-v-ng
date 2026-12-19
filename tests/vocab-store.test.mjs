@@ -26,6 +26,34 @@ const cloudDb={from:()=>({select:()=>({eq:()=>({order:()=>({range:async(start,en
 const cloud=createVocabStore({db:cloudDb,getUser:()=>({id:'uid'})});
 assert.equal((await cloud.list()).length,501);
 
+const writes=[];
+const uniqueRows=new Map();
+const insertDb={from:table=>{
+  assert.equal(table,'vocab');
+  return {upsert:(batch,options)=>{
+    writes.push({batch,options});
+    const inserted=[];
+    for(const row of batch){
+      const key=`${row.user_id}:${row.lang}:${row.word}`;
+      if(uniqueRows.has(key))continue;
+      uniqueRows.set(key,row);
+      inserted.push({id:row.id});
+    }
+    return {select:async()=>({data:inserted,error:null})};
+  }};
+}};
+const insertStore=createVocabStore({db:insertDb,getUser:()=>({id:'pair-owner'})});
+const concurrent=await Promise.all([
+  insertStore.insertNew([card('pair-first','New Word'),card('pair-second','other')]),
+  insertStore.insertNew([card('pair-race','new word')])
+]);
+assert.deepEqual(concurrent,[2,0]);
+assert.equal(writes.length,2,'each batch is one atomic insert request');
+assert.equal(writes[0].batch.length,2);
+assert.deepEqual(writes[0].options,{onConflict:'user_id,lang,word',ignoreDuplicates:true});
+assert.equal(uniqueRows.get('pair-owner:en:new word').id,'pair-first','a concurrent duplicate must preserve the first card and its review history');
+assert.equal(uniqueRows.get('pair-owner:en:other').data.id,'pair-second');
+
 const filters=[];
 const query={
   eq(column,value){filters.push([column,value]);return this;},

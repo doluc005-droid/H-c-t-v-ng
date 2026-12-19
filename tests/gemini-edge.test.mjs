@@ -38,9 +38,20 @@ const runtime = {
     })}};
   },
   fetch: async (_url, options) => {
-    upstream.push({body: JSON.parse(options.body), key: options.headers['x-goog-api-key']});
-    return {ok: true, status: 200, json: async () => responses.shift()};
+    const request = {body: JSON.parse(options.body), key: options.headers['x-goog-api-key'], signal: options.signal};
+    upstream.push(request);
+    const response = responses.shift();
+    if (typeof response === 'function') return response(options, request);
+    if (response?.httpResponse) {
+      const {status, body, headers = {}} = response.httpResponse;
+      return {ok: status >= 200 && status < 300, status, headers: new Headers(headers), text: async () => body};
+    }
+    return {ok: true, status: 200, headers: new Headers(), text: async () => JSON.stringify(response)};
   },
+  Headers,
+  AbortController,
+  setTimeout: (callback, delay, ...args) => setTimeout(callback, runtime.fastTimers ? Math.min(delay, 25) : delay, ...args),
+  clearTimeout: timer => clearTimeout(timer),
   Request,
   Response,
   console: {error() {}, warn() {}}
@@ -66,6 +77,10 @@ function post(body, token = 'valid-token') {
 
 function respondText(value) {
   responses.push({steps: [{type: 'model_output', content: [{type: 'text', text: JSON.stringify(value)}]}]});
+}
+
+function respondError(status, body = '', headers = {}) {
+  responses.push({httpResponse: {status, body: typeof body === 'string' ? body : JSON.stringify(body), headers}});
 }
 
 const card = {
@@ -207,3 +222,99 @@ const legacyUnknown = await post({action: 'card', word: 'test', lang: 'en'}, 'un
 assert.equal(legacyUnknown.status, 403, 'the old key must not be used by another account');
 secrets.LEXI_GEMINI_UID_1 = slotUid;
 secrets.LEXI_GEMINI_KEY_1 = slotKey;
+
+secrets.LEXI_GEMINI_KEY_1_BACKUP = 'backup-test-key';
+const beforeBackup = upstream.length;
+respondError(401, {error: {code: 401, status: 'UNAUTHENTICATED', message: 'API key not valid'}});
+respondText(card);
+const backupSuccess = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(backupSuccess.status, 200);
+assert.deepEqual(upstream.slice(beforeBackup).map(request => request.key), ['owner-test-key', 'backup-test-key']);
+respondText(card);
+await post({action: 'card', word: 'steady', lang: 'en'});
+assert.equal(upstream.at(-1).key, 'backup-test-key', 'a working backup is preferred briefly for this user and action');
+delete secrets.LEXI_GEMINI_KEY_1_BACKUP;
+respondText(card);
+await post({action: 'card', word: 'steady', lang: 'en'});
+assert.equal(upstream.at(-1).key, 'owner-test-key', 'a removed backup must be dropped from the worker memo');
+
+secrets.GEMINI_TEXT_MODEL = 'gemini-3.8-flash';
+secrets.GEMINI_TEXT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const beforeModelFallback = upstream.length;
+respondError(503, {error: {code: 503, status: 'UNAVAILABLE', message: 'Temporarily overloaded'}});
+respondText(card);
+const modelFallback = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(modelFallback.status, 200);
+assert.deepEqual(upstream.slice(beforeModelFallback).map(request => request.body.model), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+const beforeHtmlFallback = upstream.length;
+respondError(503, '<html>temporarily unavailable</html>');
+respondText(card);
+const htmlFallback = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(htmlFallback.status, 200, 'a non-JSON provider error still falls back by its HTTP status');
+assert.deepEqual(upstream.slice(beforeHtmlFallback).map(request => request.body.model), ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+respondText(card);
+await post({action: 'card', word: 'steady', lang: 'en'});
+assert.equal(upstream.at(-1).body.model, 'gemini-3.8-flash', 'the successful recovered model is preferred briefly');
+const beforeMissingModel = upstream.length;
+respondError(404, {error: {code: 404, status: 'NOT_FOUND', message: 'model not found'}});
+respondText(card);
+const recoveredModel = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(recoveredModel.status, 200);
+assert.deepEqual(upstream.slice(beforeMissingModel).map(request => request.body.model), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+delete secrets.GEMINI_TEXT_FALLBACK_MODEL;
+respondText(card);
+await post({action: 'card', word: 'steady', lang: 'en'});
+assert.equal(upstream.at(-1).body.model, 'gemini-3.8-flash', 'a removed fallback model must be dropped from the memo');
+
+secrets.LEXI_GEMINI_KEY_1_BACKUP = 'backup-test-key';
+secrets.GEMINI_TEXT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const beforeRateLimit = upstream.length;
+respondError(429, {error: {code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Requests per minute quota', details: [
+  {'@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '18s'}
+]}}, {'Retry-After': '12'});
+const limited = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(limited.status, 429);
+const limitedBody = await limited.json();
+assert.equal(limitedBody.code, 'RATE_SHORT');
+assert.ok(limitedBody.retryAfterMs >= 18000, 'RetryInfo and Retry-After use the later valid delay');
+assert.equal(limited.headers.get('retry-after'), '18');
+assert.match(limited.headers.get('access-control-expose-headers'), /Retry-After/i);
+assert.equal(upstream.length, beforeRateLimit + 1, '429 must not rotate a key or model');
+respondError(429, {error: {code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Daily request limit exceeded'}});
+const dailyLimit = await post({action: 'card', word: 'resilient', lang: 'en'});
+const dailyBody = await dailyLimit.json();
+assert.equal(dailyBody.code, 'QUOTA_DAILY');
+assert.ok(dailyBody.retryAfterMs > 60000, 'daily quota waits for Pacific midnight');
+const beforeBothModelsFail = upstream.length;
+respondError(503, '<html>busy</html>', {'Retry-After': '2'});
+respondError(503, '<html>still busy</html>', {'Retry-After': '9'});
+const bothModelsBusy = await post({action: 'card', word: 'resilient', lang: 'en'});
+assert.equal(bothModelsBusy.status, 503);
+const busyBody = await bothModelsBusy.json();
+assert.equal(busyBody.code, 'PROVIDER_BUSY');
+assert.ok(busyBody.retryAfterMs >= 9000);
+assert.equal(bothModelsBusy.headers.get('retry-after'), '9');
+assert.equal(upstream.length, beforeBothModelsFail + 2, 'only the configured primary and fallback models are tried');
+
+secrets.LEXI_GEMINI_KEY_1_BACKUP = 'second-test-key';
+const beforeBackupConflict = upstream.length;
+const backupConflict = await post({action: 'key-status'});
+assert.equal(backupConflict.status, 503, 'a backup key assigned to another UID fails closed');
+assert.equal(upstream.length, beforeBackupConflict, 'key status and configuration errors never call Google');
+delete secrets.LEXI_GEMINI_KEY_1_BACKUP;
+delete secrets.GEMINI_TEXT_FALLBACK_MODEL;
+
+runtime.fastTimers = true;
+secrets.GEMINI_TEXT_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+responses.push((_options, request) => ({
+  ok: true,
+  status: 200,
+  headers: new Headers(),
+  text: () => new Promise((_resolve, reject) => request.signal.addEventListener('abort', () => reject(new Error('body aborted')), {once: true}))
+}));
+const beforeDeadline = upstream.length;
+const timedOut = await post({action: 'card', word: 'resilient', lang: 'en'});
+runtime.fastTimers = false;
+assert.equal(timedOut.status, 504);
+assert.equal((await timedOut.json()).code, 'UPSTREAM_TIMEOUT');
+assert.equal(upstream.length, beforeDeadline + 1, 'a timeout while reading the body must not start a fallback request');

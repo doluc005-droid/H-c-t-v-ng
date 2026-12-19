@@ -43,6 +43,34 @@
 
     closed = false;
     saved = [];
+    let resumeCalls = 0;
+    let releasePaused;
+    mountBulk(root, {
+      ai: (_body, options) => new Promise(resolve => {
+        releasePaused = resolve;
+        options.onWait({code: 'EDGE_LIMIT', retryAt: null, manual: true});
+      }),
+      resumeAI: () => { resumeCalls++; releasePaused({cards: [card], more: false}); },
+      getKnown: () => [],
+      saveCards: async cards => { saved = cards; return cards.length; },
+      close: () => { closed = true; }
+    });
+    const pausedInput = root.querySelector('#bulk-text');
+    pausedInput.value = 'resilient appears in this reading.';
+    pausedInput.dispatchEvent(new Event('input', {bubbles: true}));
+    root.querySelector('#bulk-analyze').click();
+    await waitFor(() => root.querySelector('#bulk-ai-resume'));
+    root.querySelector('#bulk-ai-resume').click();
+    await waitFor(() => root.querySelector('#bulk-save:not(:disabled)'));
+    if (resumeCalls !== 1 || !root.textContent.includes('resilient')) {
+      throw new Error('Không hiện nút tiếp tục sau thời gian chờ AI');
+    }
+    root.querySelector('#bulk-save').click();
+    await waitFor(() => closed || root.querySelector('[role="alert"]'));
+    if (!closed || saved.length !== 1) throw new Error('Không giữ được kết quả sau khi tiếp tục AI');
+
+    closed = false;
+    saved = [];
     let calls = 0;
     let finishOldRequest;
     mountBulk(root, {

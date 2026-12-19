@@ -41,6 +41,17 @@ Gemini key được giữ trong Supabase Edge Function Secrets, không đặt tr
 
 Bản hiện tại còn dùng hai secret `ALLOWED_USER_ID` và `GEMINI_API_KEY`. Function mới tạm giữ quyền AI cho đúng UID cũ để không ngắt dịch vụ. Sau khi đã thêm và kiểm tra `LEXI_GEMINI_UID_1` cùng `LEXI_GEMINI_KEY_1`, có thể xóa hai secret cũ trong Dashboard. Key cũ không thể xem lại từ Supabase; nếu không còn giữ nó, hãy tạo key mới trong AI Studio rồi cập nhật slot 1.
 
+### Thêm key và model dự phòng
+
+Trong **Supabase Dashboard → Edge Functions → Secrets**, chủ ứng dụng có thể đặt thêm:
+
+- `LEXI_GEMINI_KEY_1_BACKUP` (hoặc `_2_BACKUP`, `_3_BACKUP`) để thêm tối đa một key dự phòng vào đúng slot UID đó. Key dự phòng chỉ được thử khi Google từ chối key chính vì key không hợp lệ. Nếu key chính và dự phòng cùng giá trị, dự phòng bị bỏ qua. Xóa secret dự phòng để thu hồi nó.
+- `GEMINI_TEXT_FALLBACK_MODEL=gemini-3.5-flash-lite` để bật model chữ dự phòng cho thao tác tạo thẻ và lọc bài đọc. Model này chỉ được thử sau lỗi model không tồn tại, timeout hoặc dịch vụ Gemini bận. Xóa secret này để tắt dự phòng.
+
+Hai cài đặt dự phòng là tùy chọn. Kiểm tra key và quyền truy cập model bằng tài khoản Google tương ứng trước khi đặt Secrets. Chúng không giúp vượt quota: Google áp dụng hạn mức theo **project**, không theo API key; hạn mức có thể khác giữa các model. Lỗi 429 sẽ giữ nguyên model/key và chờ thời gian server báo hoặc thời gian reset quota ngày. Xem hạn mức hiện tại tại [Google AI Studio → Rate limits](https://aistudio.google.com/rate-limit?timeRange=last-28-days), và hướng dẫn về [quota Gemini](https://aistudio.google.com/docs/rate-limits).
+
+Không cần nhập hoặc gửi các secret này từ trình duyệt. Frontend không được chọn UID, key hay model dự phòng trong request. `GEMINI_TEXT_MODEL` vẫn là model chữ chính; `GEMINI_TTS_MODEL` không đổi và TTS tiếp tục tạo/lưu audio lần đầu như trước.
+
 Không gửi Gemini key lên GitHub, vào ô nhập trong app hoặc trong chat nhóm. Vì chủ project có quyền quản lý Secrets, chỉ đưa key cho người chủ ứng dụng mà bạn tin tưởng, qua kênh riêng an toàn. Chủ ứng dụng không được ghi key vào tài liệu hoặc log. Key cá nhân vẫn có thể được dùng trực tiếp ở nơi khác nếu người khác biết giá trị key.
 
 ### Triển khai function

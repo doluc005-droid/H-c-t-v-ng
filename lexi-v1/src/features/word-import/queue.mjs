@@ -8,12 +8,14 @@ export function createWordImportQueue({hasWord, generate, insert, onChange}) {
   const rows = [];
   let active = false;
   let paused = false;
+  let wait = null;
   let disposed = false;
   let controller = null;
 
   function snapshot() {
     return {
       paused,
+      wait,
       rows: rows.map(({id, word, lang, status, slow, error, card}) =>
         ({id, word, lang, status, slow, error, cardReady: Boolean(card)}))
     };
@@ -47,6 +49,7 @@ export function createWordImportQueue({hasWord, generate, insert, onChange}) {
     rows.splice(rows.indexOf(row), 1);
     rows.unshift(row);
     paused = false;
+    wait = null;
     onChange();
     void process();
     return true;
@@ -77,8 +80,9 @@ export function createWordImportQueue({hasWord, generate, insert, onChange}) {
               }
             }, 10000);
             const fields = await generate({word: row.word, lang: row.lang},
-              {signal: controller.signal});
+              {signal: controller.signal, onWait: info => { wait = info; onChange(); }});
             if (disposed) return;
+            wait = null;
             const levels = row.lang === 'en' ? ENGLISH_LEVELS : CHINESE_LEVELS;
             if (!fields || !FIELDS.every(field =>
               typeof fields[field] === 'string' && fields[field].trim()) ||
@@ -99,7 +103,12 @@ export function createWordImportQueue({hasWord, generate, insert, onChange}) {
           if (disposed) return;
           row.status = 'error';
           row.error = error.message || String(error);
-          if ([401, 403, 429].includes(error.status)) paused = true;
+          wait = null;
+          if ([401, 403, 429].includes(error.status) || [
+            'AUTH_SESSION', 'AI_ACCESS', 'AI_KEY_INVALID', 'AI_BILLING', 'AI_CONFIG',
+            'RATE_SHORT', 'RATE_UNKNOWN', 'QUOTA_DAILY', 'PROVIDER_BUSY',
+            'UPSTREAM_TIMEOUT', 'EDGE_LIMIT', 'BOOT_ERROR'
+          ].includes(error.code)) paused = true;
           onChange();
         } finally {
           clearTimeout(slowTimer);
