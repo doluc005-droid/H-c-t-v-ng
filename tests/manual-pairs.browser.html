@@ -10,6 +10,10 @@
   const known = new Set(['already']);
   const savedBatches = [];
   let loseFirstResponse = true;
+  let confirmCalls = 0;
+  let closeCalls = 0;
+  let closedSearch = '';
+  window.confirm = () => { confirmCalls++; return false; };
 
   async function waitFor(predicate) {
     for (let i = 0; i < 100; i++) {
@@ -28,10 +32,13 @@
           loseFirstResponse = false;
           throw new Error('Mất phản hồi giả lập');
         }
+        if (batch.some(card => card.word === 'fixed')) {
+          return {added: batch.length, duplicates: 0, refreshNeeded: true};
+        }
         for (const card of batch) known.add(card.word);
         return {added: batch.length, duplicates: 0, refreshNeeded: false};
       },
-      close() {}
+      close(search) { closeCalls++; closedSearch = search; }
     });
 
     const input = root.querySelector('#pairs-text');
@@ -66,9 +73,18 @@
       throw new Error('Đã mất lựa chọn bỏ chọn dòng thứ hai');
     }
     root.querySelector('#pairs-save').click();
-    await waitFor(() => root.textContent.includes('Đã lưu 1 từ'));
+    await waitFor(() => root.textContent.includes('Đã lưu, hãy làm mới kho từ'));
     if (savedBatches[2].length !== 1 || savedBatches[2][0].word !== 'fixed') {
       throw new Error('Không giữ được dòng đã sửa hoặc bỏ chọn');
+    }
+    if (!root.textContent.includes('fixed') || !root.textContent.includes('Đã trùng')) {
+      throw new Error('Kết quả đã xác nhận chưa được nhận diện là từ đã lưu khi tải lại lỗi');
+    }
+    const findSaved = root.querySelector('#pairs-find-saved');
+    if (!findSaved) throw new Error('Không có nút tìm từ vừa lưu');
+    findSaved.click();
+    if (confirmCalls !== 0 || closeCalls !== 1 || closedSearch !== 'fixed') {
+      throw new Error('Từ đã lưu vẫn bị cảnh báo là dữ liệu chưa lưu hoặc không chuyển tới tìm kiếm');
     }
     view.dispose();
     document.documentElement.dataset.result = 'PASS';

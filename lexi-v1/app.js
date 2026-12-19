@@ -1,5 +1,7 @@
 import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.6.0';
-import {mountPairs} from './src/features/manual-import/pairs-view.mjs?v=1.6.0';
+import {mountPairs} from './src/features/manual-import/pairs-view.mjs?v=1.7.0';
+import {mountCardEditor} from './src/features/dictionary/card-editor.mjs?v=1.7.0';
+import {searchCards} from './src/features/dictionary/search.mjs?v=1.7.0';
 import {dayStart, scheduled, forDay, dailyPlan, dailyRecallProgress, recallPercent, nextScheduled} from './src/domain/study-plan.mjs?v=1.4.0';
 import {createWordImportQueue} from './src/features/word-import/queue.mjs?v=1.6.0';
 import {createTextRunner} from './src/features/word-import/text-runner.mjs?v=1.6.0';
@@ -9,7 +11,8 @@ import {callGemini} from './src/services/gemini.mjs?v=1.6.0';
 import {DAY, TARGET, retention, nextReview, plan} from './src/domain/scheduler.mjs';
 import {seed} from './src/data/seed.mjs';
 import {createCard,normalizeWord} from './src/domain/cards.mjs';
-import {createVocabStore} from './src/services/vocab-store.mjs?v=1.4.0';
+import {createVocabStore} from './src/services/vocab-store.mjs?v=1.7.0';
+import {createLexiSupabaseClient} from './src/services/supabase-client.mjs?v=1.7.0';
 import {parseBackup,serializeBackup} from './src/features/backup.mjs';
 import {parseManualPaste} from './src/features/manual-import/parse.mjs?v=1.5.0';
 const cfg=window.LEXI_CONFIG||{}, cloud=!!(cfg.supabaseUrl&&cfg.supabaseKey), root=document.querySelector('#app'), nav=document.querySelector('#nav'), toast=document.querySelector('#toast');
@@ -17,7 +20,7 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let db, user, cards=[], tab='today', queue=[], cursor=0, revealed=false, busy=false, toastTimer, filter='', langFilter='all', audioCtx, geminiStatus='idle', geminiStatusOwner=null, geminiStatusMessage='', geminiStatusRequest=0, accountGeneration=0, accountLoading=false, accountLoadError='', accountLoadPromise=Promise.resolve();
 const storage='lexi-v1-cards';
 let audioCache, audioCacheOwner;
-let wordImport, wordImportOwner, textRunner, textRunnerOwner, bulkView, pairsView, vocabRevision=0, swipe, recallTimer;
+let wordImport, wordImportOwner, textRunner, textRunnerOwner, bulkView, pairsView, editorView, vocabRevision=0, swipe, recallTimer;
 let calendarOffset=0, calendarWeek=0, calendarAll=false, sessionMode='review';
 const currentPlan=()=>dailyPlan(cards,Date.now(),cfg.dailyNew||10,cfg.dailyReview||50);
 const captureAccountScope=()=>({owner:user,generation:accountGeneration});
@@ -178,6 +181,7 @@ async function changeAccount(nextUser){
   textRunner?.dispose();textRunner=null;textRunnerOwner=null;
   bulkView?.dispose();bulkView=null;
   pairsView?.dispose();pairsView=null;
+  editorView?.dispose();editorView=null;
   swipe?.reset();
   vocabRevision++;
   const generation=++accountGeneration;
@@ -226,11 +230,11 @@ function calendar(){const now=Date.now(),list=calendarAll?scheduled(cards):forDa
 function showCalendar(){render();document.getElementById('review-calendar')?.scrollIntoView({block:'start'});}
 
 function levels(){return ['A1','A2','B1','B2','C1','C2','HSK1','HSK2','HSK3','HSK4','HSK5','HSK6'].filter(l=>l[0]!=='H'||cards.some(c=>c.level===l)).map(l=>{const a=cards.filter(c=>c.level===l),n=a.filter(mature).length;return `<div class="level"><span class="pill">${l}</span><div><div class="between"><b>${l.startsWith('HSK')?'Tiếng Trung':({A1:'Mới bắt đầu',A2:'Sơ cấp',B1:'Trung cấp',B2:'Trung cao cấp',C1:'Cao cấp',C2:'Thành thạo'}[l])}</b><small>${n} / ${a.length}</small></div>${bar(a.length?n/a.length*100:0)}</div></div>`}).join('')}
-function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk'||tab==='pairs');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
+function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk'||tab==='pairs'||tab==='edit');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
 function today(){const p=currentPlan(),now=new Date(),learned=cards.filter(mature).length;return `<header class="top"><div><small>${esc(now.toLocaleDateString('vi-VN',{weekday:'long',day:'numeric',month:'long'}))}</small><h1>Chào ${now.getHours()<12?'buổi sáng':now.getHours()<18?'buổi chiều':'buổi tối'}</h1></div><button class="icon" data-action="settings" aria-label="Cài đặt">⚙</button></header><section class="hero"><b>Ôn bắt buộc hôm nay</b><h2>${p.today.length} từ</h2><b>${p.ready.length} đã đến hạn · ${p.later.length} đến hạn sau</b><p>${p.ready.length?'Ưu tiên ôn những từ đã đến hạn.':p.later.length?'Chưa đến giờ ôn các từ còn lại.':'Không còn từ phải ôn hôm nay.'}</p><button data-action="start" data-id="review" ${p.ready.length?'':'disabled'}>▶ Ôn ${p.batch.length} từ đến hạn</button><p class="plan-note">Đã ôn hôm nay: ${p.reviewed} từ khác nhau · Có thể chia nhiều phiên.</p></section>${dailyRecallView()}<section class="card new-plan"><div class="between"><h2>Học từ mới</h2><span class="pill">Tự chọn</span></div><div class="between"><div><b>Đề xuất hôm nay</b><p class="muted">Đã học mới ${p.introduced} từ · ${p.fresh.length} từ chưa học trong kho</p></div><strong class="plan-number">${p.recommended.length}</strong></div><button class="primary" data-action="start" data-id="new" ${p.recommended.length&&!p.ready.length?'':'disabled'}>Học ${p.recommended.length} từ mới đề xuất</button><button data-action="start" data-id="extra" ${p.extra.length&&!p.ready.length&&!p.recommended.length?'':'disabled'}>+ Học thêm ${p.extra.length} từ</button><small>${p.ready.length?'Hoàn thành các từ đã đến hạn trước.':p.recommended.length?'Hoàn thành nhóm đề xuất trước khi học thêm.':p.fresh.length?'Học thêm ngoài chỉ tiêu nếu bạn muốn.':'Thêm từ vào từ điển để tiếp tục học.'}</small></section><div class="stats">${stat('♨',streak(),'ngày liên tiếp')}${stat('✦',learned,'đã củng cố')}${stat('▤',cards.length-learned,'còn lại')}</div>${calendar()}<section class="card"><div class="between"><h2>Hành trình học</h2><small>${cards.length} từ</small></div>${levels()}<small>Cấp độ là nhãn tham khảo, không phải chứng nhận CEFR/HSK.</small></section>${!cards.length?'<button class="primary" data-action="seed">Thêm 20 từ mẫu</button>':''}`}
 
-function dict(){return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><div class="between"><div><h2>Thêm nhanh từ vựng</h2><small>Dán danh sách từ và nghĩa, không cần chờ AI</small></div><button class="primary" data-action="pairs">Dán danh sách</button></div></section><section class="card"><h2>Thêm từ mới với Gemini</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">✦ Tạo thẻ và lưu</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">AI tạo nghĩa, phiên âm, định nghĩa và ví dụ. Giọng đọc được tạo và lưu khi bạn bấm loa lần đầu. ${cloud?'':'Cần cấu hình cloud để dùng Gemini.'}</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><div class="between"><h2>Kho từ vựng</h2><small id="dict-count">${cards.length} từ</small></div><input id="search" placeholder="Tìm từ hoặc nghĩa…" value="${esc(filter)}"><select id="lang-filter" style="margin-top:10px"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select><div id="word-list">${wordList()}</div></section>`}
-function wordList(){const a=cards.filter(c=>(langFilter==='all'||langFilter===c.lang)&&norm(c.word+' '+c.meaning).includes(norm(filter)));return a.length?a.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button></div>`).join(''):'<p class="muted">Không có từ phù hợp.</p>'}
+function dict(){const count=searchCards(cards,filter,langFilter).length;return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card dictionary-search"><label for="search"><b>Tìm từ đã nhập</b></label><input id="search" autocomplete="off" placeholder="Gõ từ tiếng Anh hoặc nghĩa tiếng Việt…" value="${esc(filter)}"><div class="between"><small id="dict-count">${count} / ${cards.length} từ</small><select id="lang-filter"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select></div></section><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><div class="between"><div><h2>Thêm nhanh từ vựng</h2><small>Dán danh sách từ và nghĩa, không cần chờ AI</small></div><button class="primary" data-action="pairs">Dán danh sách</button></div></section><section class="card"><h2>Thêm từ mới với Gemini</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">✦ Tạo thẻ và lưu</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">AI tạo nghĩa, phiên âm, định nghĩa và ví dụ. Giọng đọc được tạo và lưu khi bạn bấm loa lần đầu. ${cloud?'':'Cần cấu hình cloud để dùng Gemini.'}</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><h2>Kết quả tìm kiếm</h2><div id="word-list">${wordList()}</div></section>`}
+function wordList(){const a=searchCards(cards,filter,langFilter);return a.length?a.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button> <button data-action="edit" data-id="${c.id}">Sửa</button></div>`).join(''):'<p class="muted">Không có từ phù hợp.</p>'}
 function progress(){const learned=cards.filter(mature).length, studied=cards.filter(c=>c.last_review).length, h=allHistory().filter(h=>Date.parse(h.at)>Date.now()-7*DAY), acc=h.length?Math.round(h.filter(x=>x.remembered).length/h.length*100)+'%':'—';const pct=cards.length?Math.round(1000*learned/cards.length)/10:0;return `<h1>Tiến độ</h1><section class="card"><div class="between"><svg width="112" viewBox="0 0 110 110"><circle cx="55" cy="55" r="44" fill="none" stroke="#efede8" stroke-width="11"/><circle cx="55" cy="55" r="44" fill="none" stroke="#5744ed" stroke-width="11" stroke-dasharray="${2*Math.PI*44*pct/100} ${2*Math.PI*44}" transform="rotate(-90 55 55)"/><text x="55" y="60" text-anchor="middle" font-size="21" font-weight="bold" fill="#201e29">${pct}%</text></svg><div><h2>${learned} / ${cards.length}</h2><p class="muted">Đã củng cố (≥3 lần nhớ liên tiếp và lịch ôn ≥5 ngày)</p></div></div><div class="stats">${stat('✓',studied,'đã học')}${stat('↻',studied-learned,'đang ôn')}${stat('◎',acc,'chính xác 7 ngày')}</div></section><section class="card"><h2>Đường cong lãng quên</h2>${curve()}<small><span style="color:#e94b55">●</span> Không ôn &nbsp; <span style="color:#5744ed">●</span> Có ôn &nbsp; <span style="color:#119c6b">●</span> Mục tiêu 90%</small><p>Mô hình minh họa hàm mũ với lịch ôn tăng dần khi nhớ đúng, giảm khi quên. Đây không phải phép đo trí nhớ thực tế.</p></section>${calendar()}<button data-action="export">Xuất dữ liệu JSON</button>`}
 function curve(){const W=320,H=180,X=28,Y=10,w=282,h=143;const point=(d,r)=>`${(X+d/30*w).toFixed(1)},${(Y+(1-r)*h).toFixed(1)}`;let red=[],blue=[],last=0,interval=1,stable=interval/-Math.log(TARGET);for(let d=0;d<=30;d+=.1){red.push(point(d,retention(d,stable)));}for(let d=0;d<=30;d+=.1){if(d-last>=interval-0.0001){blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))));last=d;interval=Math.round(interval*2.2);blue.push(point(d,1))}else blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))))}return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ minh họa đường cong lãng quên">${[1,.75,.5,.25,0].map(v=>`<line x1="${X}" y1="${Y+(1-v)*h}" x2="310" y2="${Y+(1-v)*h}" stroke="#eeece8"/><text x="23" y="${Y+(1-v)*h+3}" font-size="8" fill="#777482" text-anchor="end">${100*v}%</text>`).join('')}<line x1="${X}" y1="${Y+.1*h}" x2="310" y2="${Y+.1*h}" stroke="#119c6b" stroke-dasharray="4 3"/><polyline points="${red.join(' ')}" fill="none" stroke="#e94b55" stroke-width="2.5"/><polyline points="${blue.join(' ')}" fill="none" stroke="#5744ed" stroke-width="2.5"/>${[0,10,20,30].map(d=>`<text x="${X+d/30*w}" y="170" font-size="9" text-anchor="${d===30?'end':'middle'}" fill="#777482">${d} ngày</text>`).join('')}</svg>`}
 function intervalLabel(c){const n=nextReview(c,true).interval_days;return `sau ${n} ngày`}
@@ -259,14 +263,14 @@ function manual(){
 function detail(c){
   const metadata=[c.ipa,c.pos,c.level].filter(Boolean).map(esc).join(' · ');
   const example=c.example||c.translation?`<div class="example">${c.example?`<p>${esc(c.example)}</p><button data-action="example" data-id="${c.id}">♪ Đọc ví dụ</button>`:''}${c.translation?`<p>${esc(c.translation)}</p>`:''}</div>`:'';
-  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}<p>Ôn lại: ${date(c.due_at)}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
+  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}<p>Ôn lại: ${date(c.due_at)}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button data-action="edit" data-id="${c.id}">Chỉnh sửa từ</button> <button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
 }
 function render(){
   swipe?.reset();
   renderNav();
   if(accountLoading){nav.classList.add('hidden');root.innerHTML='<section class="card"><p role="status">Đang tải dữ liệu tài khoản…</p></section>';return;}
   if(accountLoadError){nav.classList.add('hidden');root.innerHTML=`<section class="card"><p role="alert">Không tải được dữ liệu tài khoản: ${esc(accountLoadError)}</p><button data-action="retry-account-load">Thử lại</button> <button data-action="logout">Đăng xuất</button></section>`;return;}
-  root.innerHTML=tab==='login'?login():tab==='study'?study():tab==='dict'?dict():tab==='pairs'?'':tab==='progress'?progress():tab==='settings'?settings():today();
+  root.innerHTML=tab==='login'?login():tab==='study'?study():tab==='dict'?dict():tab==='pairs'||tab==='edit'?'':tab==='progress'?progress():tab==='settings'?settings():today();
   window.scrollTo(0,0);
   prefetchStudy();
 }
@@ -374,6 +378,7 @@ async function saveManualPairs(batch,scope=captureAccountScope(),{retry=false}={
         else duplicates++;
       }
       if(missing.length){
+        if(cause?.code==='DB_TIMEOUT')throw cause;
         await verifyCurrentAccount(scope);
         const inserted=await store.insertNew(missing);
         if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
@@ -437,9 +442,33 @@ document.addEventListener('click',event=>{
         pairsView=mountPairs(root,{
           getKnownWords:lang=>cards.filter(card=>card.lang===lang).map(card=>card.word),
           savePairs:(batch,options)=>saveManualPairs(batch,scope,options),
-          close:()=>{
+          close:search=>{
             pairsView?.dispose();pairsView=null;
             if(!isCurrentAccount(scope))return;
+            if(search){filter=search;langFilter='all';}
+            tab='dict';render();
+          }
+        });
+        break;
+      }
+      case 'edit':{
+        if(!card)break;
+        const scope=captureAccountScope();
+        let searchWord=card.word;
+        editorView?.dispose();
+        tab='edit';renderNav();window.scrollTo(0,0);
+        editorView=mountCardEditor(root,card,{
+          saveCard:async updated=>{
+            await verifyCurrentAccount(scope);
+            await save([updated],scope);
+            if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+            searchWord=updated.word;
+            say(`Đã lưu thay đổi cho “${updated.word}”.`);
+          },
+          close:word=>{
+            editorView?.dispose();editorView=null;
+            if(!isCurrentAccount(scope))return;
+            filter=searchWord||word||'';langFilter='all';
             tab='dict';render();
           }
         });
@@ -534,6 +563,7 @@ document.addEventListener('submit',event=>{
     input.value='';input.focus();
     return;
   }
+  if(form.id==='card-editor-form')return;
   void locked(async()=>{
     if(form.id==='login-form'){
       const {data:loginData,error}=await db.auth.signInWithPassword(data);
@@ -546,11 +576,12 @@ document.addEventListener('submit',event=>{
     }
   });
 });
-document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;document.querySelector('#word-list').innerHTML=wordList()}});
+document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;document.querySelector('#word-list').innerHTML=wordList();const count=document.getElementById('dict-count');if(count)count.textContent=`${searchCards(cards,filter,langFilter).length} / ${cards.length} từ`}});
 document.addEventListener('change',event=>{
   if(event.target.id==='lang-filter'){
     langFilter=event.target.value;
     document.querySelector('#word-list').innerHTML=wordList();
+    const count=document.getElementById('dict-count');if(count)count.textContent=`${searchCards(cards,filter,langFilter).length} / ${cards.length} từ`;
   }
   if(event.target.id==='import'&&event.target.files[0]){
     const file=event.target.files[0];
@@ -565,7 +596,7 @@ document.addEventListener('change',event=>{
     });
   }
 });
-async function init(){try{if(cloud){const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');db=createClient(cfg.supabaseUrl,cfg.supabaseKey);db.auth.onAuthStateChange((_event,session)=>{queueMicrotask(()=>{void changeAccount(session?.user||null)})});const {data,error}=await db.auth.getSession();if(error)throw error;if(!data.session?.user){tab='login';render();return}await changeAccount(data.session.user);return}await load();render()}catch(e){root.textContent='Không thể khởi động: '+e.message}}
+async function init(){try{if(cloud){const {createClient}=await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');db=createLexiSupabaseClient(createClient,cfg.supabaseUrl,cfg.supabaseKey);db.auth.onAuthStateChange((_event,session)=>{queueMicrotask(()=>{void changeAccount(session?.user||null)})});const {data,error}=await db.auth.getSession();if(error)throw error;if(!data.session?.user){tab='login';render();return}await changeAccount(data.session.user);return}await load();render()}catch(e){root.textContent='Không thể khởi động: '+e.message}}
 swipe=bindStudySwipe(root,{canGrade:canGradeStudyCard,onGrade:gradeStudyCard});
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){

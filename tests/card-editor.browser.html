@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Lexi card editor regression</title>
+<div id="fixture"></div>
+<script type="module">
+  import {mountCardEditor} from '../lexi-v1/src/features/dictionary/card-editor.mjs';
+
+  const root = document.querySelector('#fixture');
+  const original = {
+    id: 'saved-card-id', word: 'Disparity', lang: 'en', ipa: '/dɪˈspærəti/',
+    pos: 'danh từ', meaning: 'sự chênh lệch', definition: 'a difference',
+    example: '', translation: '', level: 'C1', last_review: '2026-01-02',
+    history: [{at: '2026-01-02', remembered: true}], interval_days: 4
+  };
+  let attempts = 0;
+  let saved;
+  let closed = false;
+
+  try {
+    const view = mountCardEditor(root, original, {
+      saveCard: async card => {
+        attempts++;
+        if (attempts === 1) throw new Error('Mạng bị ngắt');
+        saved = card;
+      },
+      close: () => { closed = true; }
+    });
+    const form = root.querySelector('#card-editor-form');
+    form.elements.namedItem('example').value = 'The disparity is clear.';
+    form.elements.namedItem('translation').value = 'Sự chênh lệch rất rõ.';
+    form.requestSubmit();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!root.textContent.includes('Mạng bị ngắt')) throw new Error('Không hiện lỗi lưu');
+    const retryForm = root.querySelector('#card-editor-form');
+    if (retryForm.elements.namedItem('example').value !== 'The disparity is clear.') {
+      throw new Error('Lỗi mạng đã xóa câu ví dụ đang nhập');
+    }
+    retryForm.requestSubmit();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!root.textContent.includes('Đã lưu thay đổi')) throw new Error('Không xác nhận lưu thành công');
+    if (saved.id !== original.id || saved.example !== 'The disparity is clear.') {
+      throw new Error('Sửa ví dụ đã tạo từ mới hoặc không lưu câu ví dụ');
+    }
+    if (saved.history !== original.history || saved.interval_days !== original.interval_days) {
+      throw new Error('Sửa thẻ đã làm mất lịch sử ôn');
+    }
+    root.querySelector('#card-editor-back').click();
+    if (!closed) throw new Error('Nút quay lại không hoạt động sau khi lưu');
+    view.dispose();
+    document.documentElement.dataset.result = 'PASS';
+  } catch (error) {
+    document.documentElement.dataset.result = 'FAIL';
+    document.documentElement.dataset.error = error.message;
+  }
+</script>
+</html>

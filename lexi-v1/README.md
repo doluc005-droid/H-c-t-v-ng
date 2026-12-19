@@ -74,6 +74,12 @@ Thẻ chữ được lưu trước. Khi bấm loa của từ hoặc câu ví d�
 
 Khi học, mở nghĩa rồi vuốt thẻ sang trái để chọn **Không nhớ**, sang phải để chọn **Nhớ**. Hai nút bên dưới thẻ cũng dùng được. Thanh **Đã tích Nhớ hôm nay** tính mỗi từ đã chọn **Nhớ** một lần trong ngày địa phương, kể cả khi đã ôn từ đó nhiều lượt.
 
+### Tìm từ đã nhập và sửa thẻ
+
+Trong **Từ điển**, ô **Tìm từ đã nhập** nằm ngay dưới tiêu đề và tìm cả từ lẫn nghĩa tiếng Việt. Sau khi lưu danh sách, nút **Tìm “…” trong từ điển** mở thẳng kết quả của một từ vừa lưu. Nếu bản xem trước đổi thành **Đã trùng** nhưng thông báo bên dưới ghi **Đã lưu N từ**, từ đã được lưu và tải lại vào kho; đây không phải lỗi lưu.
+
+Mỗi dòng từ có nút **Sửa**; màn hình **Chi tiết từ** cũng có nút **Chỉnh sửa từ**. Có thể bổ sung câu ví dụ, bản dịch, IPA, từ loại, định nghĩa và cấp độ. Khi lưu, Lexi giữ nguyên ID và lịch sử ôn. Nếu mạng không phản hồi, yêu cầu dữ liệu dừng sau 20 giây và hiện thông báo; kết quả được kiểm tra trong kho trước khi cho thử lại để tránh tạo bản trùng.
+
 ## 5. Thuật toán ôn
 
 `R(t)=exp(-t/S)`, mục tiêu R=0.9, S=interval/(-ln(0.9)). Đây là mô hình heuristic, không phải FSRS hoặc xác suất đo được. Nhớ lần đầu: 1 ngày; tiếp theo 2, 4, 9, 20, 44... (có hiệu chỉnh nếu ôn trễ, tối đa 365 ngày). Quên: 10 phút, reset chuỗi nhớ. Từ chỉ được đánh dấu củng cố nếu nhớ ≥3 lần liên tiếp và interval ≥5 ngày. Ưu tiên thẻ đến hạn; giảm từ mới khi tỷ lệ nhớ 7 ngày <65%, tạm dừng từ mới khi tồn đọng vượt giới hạn. 10 từ mới/ngày và 50 thẻ ôn/phiên theo mặc định. Mỗi lượt lưu lịch sử vào bản ghi của từ. Biểu đồ tiến độ tính trên kho từ thực tế, không phải bộ CEFR đầy đủ. AI tạo nhãn trình độ tham khảo, có thể sai.

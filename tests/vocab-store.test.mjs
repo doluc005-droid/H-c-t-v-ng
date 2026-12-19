@@ -54,6 +54,28 @@ assert.deepEqual(writes[0].options,{onConflict:'user_id,lang,word',ignoreDuplica
 assert.equal(uniqueRows.get('pair-owner:en:new word').id,'pair-first','a concurrent duplicate must preserve the first card and its review history');
 assert.equal(uniqueRows.get('pair-owner:en:other').data.id,'pair-second');
 
+let timedSignal;
+const hangingInsert = {
+  select(){return this;},
+  abortSignal(signal){timedSignal=signal;return this;},
+  then(_resolve,reject){
+    if(timedSignal.aborted)return reject(timedSignal.reason);
+    timedSignal.addEventListener('abort',()=>reject(timedSignal.reason),{once:true});
+  }
+};
+const timeoutStore=createVocabStore({
+  db:{from:()=>({upsert:()=>hangingInsert})},
+  getUser:()=>({id:'timeout-owner'}),
+  requestTimeoutMs:5,
+  timeoutSignal:milliseconds=>{
+    const controller=new AbortController();
+    setTimeout(()=>controller.abort(Object.assign(new Error('signal timed out'),{name:'TimeoutError'})),milliseconds);
+    return controller.signal;
+  }
+});
+await assert.rejects(timeoutStore.insertNew([card('timeout-card')]),/Lưu từ mới quá thời gian chờ/);
+assert.ok(timedSignal instanceof AbortSignal,'cloud writes must receive a bounded AbortSignal');
+
 const filters=[];
 const query={
   eq(column,value){filters.push([column,value]);return this;},

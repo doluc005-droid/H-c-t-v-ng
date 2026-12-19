@@ -15,19 +15,29 @@ export function mountPairs(root, {getKnownWords, savePairs, close}) {
   let selected = new Set();
   let priorReady = new Set();
   let cardsByKey = new Map();
+  let confirmedSaved = new Map();
   let pending = null;
   let busy = false;
   let error = '';
   let status = '';
+  let savedSearch = '';
   let disposed = false;
   let saveToken = 0;
+
+  function knownWordsFor(language) {
+    const knownWords = getKnownWords(language) || [];
+    const confirmedWords = [...confirmedSaved.values()]
+      .filter(card => card.lang === language)
+      .map(card => card.word);
+    return [...knownWords, ...confirmedWords];
+  }
 
   function parsed() {
     const result = parsePairs(text, {
       lang,
       fieldSeparator,
       recordSeparator,
-      knownWords: getKnownWords(lang) || []
+      knownWords: knownWordsFor(lang)
     });
     const ready = new Set(result.rows
       .filter(row => row.status === 'ready')
@@ -89,35 +99,52 @@ export function mountPairs(root, {getKnownWords, savePairs, close}) {
         }).join('') || '<p class="muted">Chưa có cặp từ nào để xem trước.</p>'}</div>
         ${pending ? `<button class="primary bulk-wide" id="pairs-retry" ${busy ? 'disabled' : ''}>${busy ? 'Đang thử lưu…' : `Thử lưu lại ${pending.cards.length} từ`}</button>` : `<button class="primary bulk-wide" id="pairs-save" ${busy || result.error || !checkedCount ? 'disabled' : ''}>${busy ? 'Đang lưu…' : `Lưu ${checkedCount} từ`}</button>`}
         <p class="pairs-status" role="status" aria-live="polite">${escape(status)}</p>
+        ${savedSearch ? `<button id="pairs-find-saved" class="bulk-wide">Tìm “${escape(savedSearch)}” trong từ điển</button>` : ''}
         ${error ? `<p class="notice" role="alert">${escape(error)}</p>` : ''}
         <small>IPA, từ loại, định nghĩa, câu ví dụ và cấp độ có thể bổ sung sau. Thẻ sẽ có nghĩa ngay để học và được đồng bộ theo tài khoản.</small>
       </section>`;
 
-    root.querySelector('#pairs-close').onclick = () => {
+    const leave = (search = savedSearch) => {
       if (busy) return;
-      if ((text.trim() || pending) && !confirm('Rời màn hình và bỏ phần chưa lưu?')) return;
+      const current = parsePairs(text, {
+        lang,
+        fieldSeparator,
+        recordSeparator,
+        knownWords: knownWordsFor(lang)
+      });
+      const hasUnfinishedRows = current.error
+        ? Boolean(text.trim())
+        : current.rows.some(row => row.status === 'invalid' ||
+            (row.status === 'ready' && selected.has(rowKey(lang, row))));
+      if ((pending || hasUnfinishedRows) && !confirm('Bạn còn từ chưa lưu hoặc dòng cần sửa. Rời màn hình và bỏ phần này?')) return;
       dispose();
-      close();
+      close(search);
     };
+    root.querySelector('#pairs-close').onclick = () => leave();
+    root.querySelector('#pairs-find-saved')?.addEventListener('click', () => leave(savedSearch));
     root.querySelector('#pairs-text').oninput = event => {
       text = event.target.value;
       error = '';
       status = '';
+      savedSearch = '';
       draw(true);
     };
     root.querySelector('#pairs-lang').onchange = event => {
       lang = event.target.value;
       priorReady.clear();
+      savedSearch = '';
       draw();
     };
     root.querySelector('#pairs-separator').onchange = event => {
       fieldSeparator = event.target.value;
       priorReady.clear();
+      savedSearch = '';
       draw();
     };
     root.querySelector('#pairs-records').onchange = event => {
       recordSeparator = event.target.value;
       priorReady.clear();
+      savedSearch = '';
       draw();
     };
     root.querySelectorAll('[data-pair-check]').forEach(input => {
@@ -186,6 +213,8 @@ export function mountPairs(root, {getKnownWords, savePairs, close}) {
       const result = await savePairs(batch);
       if (disposed || token !== saveToken) return;
       pending = null;
+      for (const card of batch) confirmedSaved.set(rowKey(card.lang, card), card);
+      savedSearch = batch[0]?.word || '';
       if (result.refreshNeeded) {
         status = 'Đã lưu, hãy làm mới kho từ.';
       } else {
@@ -210,6 +239,7 @@ export function mountPairs(root, {getKnownWords, savePairs, close}) {
     root.replaceChildren();
     selected.clear();
     cardsByKey.clear();
+    confirmedSaved.clear();
     pending = null;
   }
 

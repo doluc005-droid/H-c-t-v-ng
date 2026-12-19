@@ -2,8 +2,44 @@ import {normalizeWord} from '../domain/cards.mjs';
 
 const STORAGE_KEY = 'lexi-v1-cards';
 
-export function createVocabStore({storage, db, getUser, seed = [], createCard}) {
+export function createVocabStore({storage, db, getUser, seed = [], createCard, requestTimeoutMs = 20_000, timeoutSignal}) {
   const cloud = Boolean(db);
+
+  function withTimeout(query) {
+    if (!requestTimeoutMs || typeof query?.abortSignal !== 'function') return query;
+    const signal = timeoutSignal
+      ? timeoutSignal(requestTimeoutMs)
+      : typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(requestTimeoutMs)
+        : (() => {
+          const controller = new AbortController();
+          setTimeout(() => controller.abort(), requestTimeoutMs);
+          return controller.signal;
+          })();
+    return query.abortSignal(signal);
+  }
+
+  async function execute(query, operation) {
+    try {
+      const result = await withTimeout(query);
+      if (result?.error) throw result.error;
+      return result;
+    } catch (error) {
+      throw requestError(error, operation);
+    }
+  }
+
+  function requestError(error, operation) {
+    const message = String(error?.message || error?.cause?.message || '');
+    const name = error?.name || error?.cause?.name;
+    if (name === 'AbortError' || name === 'TimeoutError' || /timed?\s*out|timeout|aborted/i.test(message)) {
+      return Object.assign(
+        new Error(`${operation} quá thời gian chờ. Kết quả có thể chưa được xác nhận; hãy tra từ trong kho trước khi thử lại.`, {cause: error}),
+        {code: 'DB_TIMEOUT'}
+      );
+    }
+    return error;
+  }
 
   async function list() {
     if (!cloud) {
@@ -19,12 +55,11 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
 
     const cards = [];
     for (let offset = 0; ; offset += 500) {
-      const {data, error} = await db.from('vocab')
+      const {data} = await execute(db.from('vocab')
         .select('id,data')
         .eq('user_id', user.id)
         .order('id')
-        .range(offset, offset + 499);
-      if (error) throw error;
+        .range(offset, offset + 499), 'Tải từ');
       cards.push(...data.map(row => ({...row.data, id: row.id})));
       if (data.length < 500) return cards;
     }
@@ -44,8 +79,7 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
         data: card,
         updated_at: updatedAt
       }));
-      const {error} = await db.from('vocab').upsert(rows, {onConflict: 'user_id,id'});
-      if (error) throw error;
+      await execute(db.from('vocab').upsert(rows, {onConflict: 'user_id,id'}), 'Lưu thay đổi');
       return;
     }
 
@@ -69,10 +103,9 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
         data: card,
         updated_at: updatedAt
       }));
-      const {data, error} = await db.from('vocab')
+      const {data} = await execute(db.from('vocab')
         .upsert(rows, {onConflict: 'user_id,lang,word', ignoreDuplicates: true})
-        .select('id');
-      if (error) throw error;
+        .select('id'), 'Lưu từ mới');
       return data?.length || 0;
     }
 
@@ -97,13 +130,12 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
 
     const user = getUser();
     if (!user) throw new Error('Cần đăng nhập để tìm từ vựng.');
-    const {data, error} = await db.from('vocab')
+    const {data} = await execute(db.from('vocab')
       .select('id,data')
       .eq('user_id', user.id)
       .eq('lang', lang)
       .eq('word', normalized)
-      .maybeSingle();
-    if (error) throw error;
+      .maybeSingle(), 'Tìm từ');
     return data ? {...data.data, id: data.id} : null;
   }
 
@@ -111,8 +143,7 @@ export function createVocabStore({storage, db, getUser, seed = [], createCard}) 
     if (cloud) {
       const user = getUser();
       if (!user) throw new Error('Cần đăng nhập để xóa từ vựng.');
-      const {error} = await db.from('vocab').delete().eq('user_id', user.id).eq('id', id);
-      if (error) throw error;
+      await execute(db.from('vocab').delete().eq('user_id', user.id).eq('id', id), 'Xóa từ');
       return;
     }
 
