@@ -4,6 +4,7 @@ import {mountCardEditor} from './src/features/dictionary/card-editor.mjs?v=1.7.0
 import {searchCards} from './src/features/dictionary/search.mjs?v=1.7.0';
 import {dayStart, scheduled, forDay, dailyPlan, dailyRecallProgress, recallPercent, nextScheduled} from './src/domain/study-plan.mjs?v=1.4.0';
 import {createWordImportQueue} from './src/features/word-import/queue.mjs?v=1.6.0';
+import {createEnglishWordImport} from './src/features/word-import/server-import.mjs?v=1.8.0';
 import {createTextRunner} from './src/features/word-import/text-runner.mjs?v=1.6.0';
 import {bindStudySwipe} from './src/features/study-swipe.mjs';
 import {createAudioCache} from './src/services/audio-cache.mjs';
@@ -20,7 +21,7 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 let db, user, cards=[], tab='today', queue=[], cursor=0, revealed=false, busy=false, toastTimer, filter='', langFilter='all', audioCtx, geminiStatus='idle', geminiStatusOwner=null, geminiStatusMessage='', geminiStatusRequest=0, accountGeneration=0, accountLoading=false, accountLoadError='', accountLoadPromise=Promise.resolve();
 const storage='lexi-v1-cards';
 let audioCache, audioCacheOwner;
-let wordImport, wordImportOwner, textRunner, textRunnerOwner, bulkView, pairsView, editorView, vocabRevision=0, swipe, recallTimer;
+let wordImport, wordImportOwner, englishImport, englishImportOwner, englishImportError='', englishImportErrorOwner=null, textRunner, textRunnerOwner, bulkView, pairsView, editorView, vocabRevision=0, swipe, recallTimer;
 let calendarOffset=0, calendarWeek=0, calendarAll=false, sessionMode='review';
 const currentPlan=()=>dailyPlan(cards,Date.now(),cfg.dailyNew||10,cfg.dailyReview||50);
 const captureAccountScope=()=>({owner:user,generation:accountGeneration});
@@ -36,17 +37,85 @@ async function verifyCurrentAccount(scope){
 }
 
 function wordImportView(){
-  if(!wordImport)return '';
-  const {rows,paused,wait}=wordImport.snapshot();
-  if(!rows.length)return '';
+  const legacy=wordImport?.snapshot();
+  const rows=legacy?.rows||[],paused=legacy?.paused||false,wait=legacy?.wait||null;
+  const onlineRows=(englishImport?.snapshot().rows||[]).filter(row=>!['cancelled','completed'].includes(row.status));
+  const initError=englishImportErrorOwner?.generation===accountGeneration?englishImportError:'';
+  if(!rows.length&&!onlineRows.length&&!initError)return '';
   const labels={queued:'Đang chờ',generating:'Đang tạo nội dung…',saving:'Đang lưu…',saved:'Đã lưu',duplicate:'Đã có trong kho',error:'Cần thử lại'};
   const waiting=wait?.manual?'<p class="notice">AI đang tạm dừng sau hai lần thử. Từ hiện tại và các từ phía sau vẫn được giữ.</p><button type="button" data-action="resume-ai">Tiếp tục hàng chờ</button>':wait?.retryAt?`<p class="notice" role="status">Gemini đang chờ; Lexi tự tiếp tục lúc ${esc(new Date(wait.retryAt).toLocaleString('vi-VN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}.</p>`:'';
-  return `<div class="word-import-list" role="status" aria-live="polite">${waiting}${paused?'<p class="notice">Hàng chờ đã tạm dừng. Kiểm tra lỗi bên dưới hoặc thử lại từ hiện tại.</p>':''}${rows.map(row=>`<div class="word-import-row"><div><b>${esc(row.word)}</b> <small>${row.lang==='zh'?'中文':'English'} · ${labels[row.status]}</small>${row.slow?'<small>Gemini đang phản hồi chậm…</small>':''}${row.error?`<small class="import-error">${esc(row.error)}</small>`:''}</div>${row.status==='error'?`<button type="button" data-action="retry-word-import" data-id="${row.id}">${row.cardReady?'Thử lưu lại':'Thử tạo lại'}</button>`:''}</div>`).join('')}</div>`;
+  const newRows=onlineRows.filter(row=>row.status!=='cancelled').slice(0,30).map(row=>{
+    const status={local:'Chờ đồng bộ',queued:'Đã lưu · chờ AI',processing:'Đang bổ sung bằng AI',retry:'Đã lưu · sẽ tự thử lại',failed:'Cần xử lý',completed:'Đã lưu'}[row.status]||'Đang xử lý';
+    const meaning=row.data?.meaning?`<small>${esc(row.data.meaning)}</small>`:'';
+    const failure=row.last_error||row.error;
+    const actions=row.status==='local'
+      ? `<button type="button" data-action="retry-online-import" data-id="${esc(row.id)}">Thử đồng bộ</button>`
+      : row.status==='completed'?'':`<div class="import-actions">${row.status==='failed'?`<button type="button" data-action="retry-online-import" data-id="${esc(row.id)}">Tiếp tục</button>`:''}<button type="button" data-action="correct-import" data-id="${esc(row.id)}">Sửa từ</button><button type="button" data-action="complete-import" data-id="${esc(row.id)}">Điền thủ công</button><button type="button" data-action="remove-import" data-id="${esc(row.id)}">Hủy</button></div>`;
+    return `<div class="word-import-row"><div><b>${esc(row.word)}</b><small>English · ${status}</small>${meaning}${failure?`<small class="import-error">${esc(failure)}</small>`:''}</div>${actions}</div>`;
+  }).join('');
+  return `<div class="word-import-list" role="status" aria-live="polite">${initError?`<p class="notice import-error" role="alert">Chưa khởi động được hàng lưu từ trên thiết bị: ${esc(initError)} Giữ từ trong ô nhập và thử lại sau khi tải lại trang.</p>`:''}${onlineRows.some(row=>row.status==='local')?'<p class="notice">“Chờ đồng bộ” còn lưu trên thiết bị này. Đợi trạng thái “Đã lưu” trước khi đóng hoặc chuyển thiết bị.</p>':''}${waiting}${paused?'<p class="notice">Hàng chờ đã tạm dừng. Kiểm tra lỗi bên dưới hoặc thử lại từ hiện tại.</p>':''}${rows.map(row=>`<div class="word-import-row"><div><b>${esc(row.word)}</b> <small>${row.lang==='zh'?'中文':'English'} · ${labels[row.status]}</small>${row.slow?'<small>Gemini đang phản hồi chậm…</small>':''}${row.error?`<small class="import-error">${esc(row.error)}</small>`:''}</div>${row.status==='error'?`<button type="button" data-action="retry-word-import" data-id="${row.id}">${row.cardReady?'Thử lưu lại':'Thử tạo lại'}</button>`:''}</div>`).join('')}${newRows}</div>`;
 }
 
 function updateWordImportView(){
   const target=document.getElementById('word-import-status');
   if(target)target.innerHTML=wordImportView();
+}
+
+function updateDictionaryResults(){
+  const list=document.getElementById('word-list');
+  if(list)list.innerHTML=wordList();
+  const count=document.getElementById('dict-count');
+  if(count){const counts=dictionaryCounts();count.textContent=`${counts.visible} / ${counts.total} từ`;}
+}
+
+function receiveImportedCard(card,scope){
+  if(!isCurrentAccount(scope)||!card?.id)return;
+  const existing=cards.find(item=>item.id===card.id)||cards.find(item=>item.lang===card.lang&&norm(item.word)===norm(card.word));
+  if(!existing){cards=[...cards,card];vocabRevision++;}
+  updateDictionaryResults();
+}
+
+function getEnglishImport(){
+  if(!cloud||!user)throw Error('Cần đăng nhập để nhập từ.');
+  if(englishImport&&englishImportOwner?.generation===accountGeneration)return englishImport;
+  englishImport?.dispose();
+  const scope=captureAccountScope();
+  englishImportOwner=null;
+  englishImport=null;
+  englishImportError='';
+  englishImportErrorOwner=null;
+  try{
+    const instance=createEnglishWordImport({
+      db,getUser:()=>scope.owner,projectKey:cfg.supabaseUrl,
+      hasWord:({word,lang})=>cards.some(card=>card.lang===lang&&norm(card.word)===norm(word)),
+      onChange:()=>{if(isCurrentAccount(scope)){updateWordImportView();updateDictionaryResults();}},
+      onCard:card=>receiveImportedCard(card,scope)
+    });
+    englishImportOwner=scope;
+    englishImport=instance;
+    Promise.resolve(instance.start()).catch(error=>{
+      if(!isCurrentAccount(scope)||englishImport!==instance)return;
+      englishImportError=error?.message||String(error);
+      englishImportErrorOwner=scope;
+      instance.dispose();
+      englishImport=null;
+      englishImportOwner=null;
+      updateWordImportView();
+      updateDictionaryResults();
+    });
+    return instance;
+  }catch(error){
+    englishImportError=error?.message||String(error);
+    englishImportErrorOwner=scope;
+    updateWordImportView();
+    return null;
+  }
+}
+
+function requireEnglishImport(){
+  const importer=getEnglishImport();
+  if(!importer)throw Error(englishImportError||'Không mở được hàng lưu từ trên thiết bị.');
+  return importer;
 }
 
 function getWordImport(){
@@ -88,10 +157,7 @@ async function insertWordCard(card,scope){
     cards=[...cards,savedCard];
     vocabRevision++;
   }
-  const list=document.getElementById('word-list');
-  if(list)list.innerHTML=wordList();
-  const count=document.getElementById('dict-count');
-  if(count)count.textContent=`${cards.length} từ`;
+  updateDictionaryResults();
   return outcome;
 }
 
@@ -178,6 +244,7 @@ async function changeAccount(nextUser){
   const nextId=nextUser?.id??null;
   if((user?.id??null)===nextId)return accountLoading?accountLoadPromise:undefined;
   wordImport?.dispose();wordImport=null;wordImportOwner=null;
+  englishImport?.dispose();englishImport=null;englishImportOwner=null;englishImportError='';englishImportErrorOwner=null;
   textRunner?.dispose();textRunner=null;textRunnerOwner=null;
   bulkView?.dispose();bulkView=null;
   pairsView?.dispose();pairsView=null;
@@ -233,8 +300,36 @@ function levels(){return ['A1','A2','B1','B2','C1','C2','HSK1','HSK2','HSK3','HS
 function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk'||tab==='pairs'||tab==='edit');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
 function today(){const p=currentPlan(),now=new Date(),learned=cards.filter(mature).length;return `<header class="top"><div><small>${esc(now.toLocaleDateString('vi-VN',{weekday:'long',day:'numeric',month:'long'}))}</small><h1>Chào ${now.getHours()<12?'buổi sáng':now.getHours()<18?'buổi chiều':'buổi tối'}</h1></div><button class="icon" data-action="settings" aria-label="Cài đặt">⚙</button></header><section class="hero"><b>Ôn bắt buộc hôm nay</b><h2>${p.today.length} từ</h2><b>${p.ready.length} đã đến hạn · ${p.later.length} đến hạn sau</b><p>${p.ready.length?'Ưu tiên ôn những từ đã đến hạn.':p.later.length?'Chưa đến giờ ôn các từ còn lại.':'Không còn từ phải ôn hôm nay.'}</p><button data-action="start" data-id="review" ${p.ready.length?'':'disabled'}>▶ Ôn ${p.batch.length} từ đến hạn</button><p class="plan-note">Đã ôn hôm nay: ${p.reviewed} từ khác nhau · Có thể chia nhiều phiên.</p></section>${dailyRecallView()}<section class="card new-plan"><div class="between"><h2>Học từ mới</h2><span class="pill">Tự chọn</span></div><div class="between"><div><b>Đề xuất hôm nay</b><p class="muted">Đã học mới ${p.introduced} từ · ${p.fresh.length} từ chưa học trong kho</p></div><strong class="plan-number">${p.recommended.length}</strong></div><button class="primary" data-action="start" data-id="new" ${p.recommended.length&&!p.ready.length?'':'disabled'}>Học ${p.recommended.length} từ mới đề xuất</button><button data-action="start" data-id="extra" ${p.extra.length&&!p.ready.length&&!p.recommended.length?'':'disabled'}>+ Học thêm ${p.extra.length} từ</button><small>${p.ready.length?'Hoàn thành các từ đã đến hạn trước.':p.recommended.length?'Hoàn thành nhóm đề xuất trước khi học thêm.':p.fresh.length?'Học thêm ngoài chỉ tiêu nếu bạn muốn.':'Thêm từ vào từ điển để tiếp tục học.'}</small></section><div class="stats">${stat('♨',streak(),'ngày liên tiếp')}${stat('✦',learned,'đã củng cố')}${stat('▤',cards.length-learned,'còn lại')}</div>${calendar()}<section class="card"><div class="between"><h2>Hành trình học</h2><small>${cards.length} từ</small></div>${levels()}<small>Cấp độ là nhãn tham khảo, không phải chứng nhận CEFR/HSK.</small></section>${!cards.length?'<button class="primary" data-action="seed">Thêm 20 từ mẫu</button>':''}`}
 
-function dict(){const count=searchCards(cards,filter,langFilter).length;return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card dictionary-search"><label for="search"><b>Tìm từ đã nhập</b></label><input id="search" autocomplete="off" placeholder="Gõ từ tiếng Anh hoặc nghĩa tiếng Việt…" value="${esc(filter)}"><div class="between"><small id="dict-count">${count} / ${cards.length} từ</small><select id="lang-filter"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select></div></section><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><div class="between"><div><h2>Thêm nhanh từ vựng</h2><small>Dán danh sách từ và nghĩa, không cần chờ AI</small></div><button class="primary" data-action="pairs">Dán danh sách</button></div></section><section class="card"><h2>Thêm từ mới với Gemini</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">✦ Tạo thẻ và lưu</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">AI tạo nghĩa, phiên âm, định nghĩa và ví dụ. Giọng đọc được tạo và lưu khi bạn bấm loa lần đầu. ${cloud?'':'Cần cấu hình cloud để dùng Gemini.'}</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><h2>Kết quả tìm kiếm</h2><div id="word-list">${wordList()}</div></section>`}
-function wordList(){const a=searchCards(cards,filter,langFilter);return a.length?a.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button> <button data-action="edit" data-id="${c.id}">Sửa</button></div>`).join(''):'<p class="muted">Không có từ phù hợp.</p>'}
+function dict(){
+  if(cloud&&user)getEnglishImport();
+  const counts=dictionaryCounts();
+  return `<div class="between"><h1>Từ điển</h1><button class="icon primary" data-action="bulk" aria-label="Nhập từ từ tài liệu">＋</button></div><section class="card dictionary-search"><label for="search"><b>Tìm từ đã nhập</b></label><input id="search" autocomplete="off" placeholder="Gõ từ tiếng Anh hoặc nghĩa tiếng Việt…" value="${esc(filter)}"><div class="between"><small id="dict-count">${counts.visible} / ${counts.total} từ</small><select id="lang-filter"><option value="all">Mọi ngôn ngữ</option><option value="en" ${langFilter==='en'?'selected':''}>Tiếng Anh</option><option value="zh" ${langFilter==='zh'?'selected':''}>Tiếng Trung</option></select></div></section><section class="card bulk-entry"><div class="between"><div><h2>Nhập từ từ tài liệu</h2><small>PDF, Word, TXT hoặc bài đọc dán vào</small></div><button class="primary" data-action="bulk">＋ Nhập</button></div></section><section class="card"><div class="between"><div><h2>Thêm nhanh từ vựng</h2><small>Dán danh sách từ và nghĩa, không cần chờ AI</small></div><button class="primary" data-action="pairs">Dán danh sách</button></div></section><section class="card"><h2>Thêm từ mới</h2><form id="add-form"><div class="row"><input name="word" maxlength="120" required placeholder="Ví dụ: resilient"><select name="lang" style="width:120px"><option value="en">English</option><option value="zh">中文</option></select></div><button class="primary" style="width:100%;margin-top:12px">Lưu từ và bổ sung sau</button></form><div id="word-import-status">${wordImportView()}</div><p class="muted">Từ đã lưu vào Supabase sẽ hiện ngay; AI bổ sung IPA, định nghĩa và câu ví dụ ở nền. Audio Gemini chỉ tạo và lưu khi bạn bấm loa lần đầu.</p><button data-action="manual">+ Nhập từ thủ công</button> <button data-action="seed">Từ mẫu</button></section><section class="card"><h2>Kết quả tìm kiếm</h2><div id="word-list">${wordList()}</div></section>`;
+}
+
+function pendingWordRows(){
+  return (englishImport?.snapshot().rows||[]).filter(row=>row.status!=='cancelled'&&!(row.status==='completed'&&cards.some(card=>card.id===(row.card_id||row.id))));
+}
+
+function dictionaryCounts(){
+  const pending=pendingWordRows();
+  const query=norm(filter);
+  const visiblePending=pending.filter(row=>(langFilter==='all'||langFilter==='en')&&(!query||norm(`${row.word} ${row.data?.meaning||''}`).includes(query)));
+  return {visible:searchCards(cards,filter,langFilter).length+visiblePending.length,total:cards.length+pending.length};
+}
+
+function wordList(){
+  const found=searchCards(cards,filter,langFilter);
+  const pending=pendingWordRows().filter(row=>(langFilter==='all'||langFilter==='en')&&(!norm(filter)||norm(`${row.word} ${row.data?.meaning||''}`).includes(norm(filter))));
+  const pendingMarkup=pending.map(row=>{
+    const labels={local:'Chờ đồng bộ',queued:'Đã lưu · chờ AI',processing:'Đang bổ sung',retry:'Sẽ tự thử lại',failed:'Cần xử lý',completed:'Đã lưu'};
+    const actions=row.status==='local'
+      ? `<button data-action="retry-online-import" data-id="${esc(row.id)}">Đồng bộ</button> <button data-action="remove-import" data-id="${esc(row.id)}">Hủy</button>`
+      : row.status==='completed'?'':`${row.status==='failed'?`<button data-action="retry-online-import" data-id="${esc(row.id)}">Tiếp tục</button> `:''}<button data-action="correct-import" data-id="${esc(row.id)}">Sửa từ</button> <button data-action="complete-import" data-id="${esc(row.id)}">Điền tay</button> <button data-action="remove-import" data-id="${esc(row.id)}">Hủy</button>`;
+    return `<div class="wordrow pending-word"><div class="between"><div><b>${esc(row.word)}</b><span class="pill">${labels[row.status]||'Đang xử lý'}</span><small>${row.data?.ipa?esc(row.data.ipa)+' · ':''}${row.data?.meaning?esc(row.data.meaning):'Đang tra nghĩa…'}</small>${row.last_error?`<small class="import-error">${esc(row.last_error)}</small>`:''}</div></div>${actions}</div>`;
+  }).join('');
+  const cardMarkup=found.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button> <button data-action="edit" data-id="${c.id}">Sửa</button></div>`).join('');
+  return pendingMarkup+cardMarkup||'<p class="muted">Không có từ phù hợp.</p>';
+}
 function progress(){const learned=cards.filter(mature).length, studied=cards.filter(c=>c.last_review).length, h=allHistory().filter(h=>Date.parse(h.at)>Date.now()-7*DAY), acc=h.length?Math.round(h.filter(x=>x.remembered).length/h.length*100)+'%':'—';const pct=cards.length?Math.round(1000*learned/cards.length)/10:0;return `<h1>Tiến độ</h1><section class="card"><div class="between"><svg width="112" viewBox="0 0 110 110"><circle cx="55" cy="55" r="44" fill="none" stroke="#efede8" stroke-width="11"/><circle cx="55" cy="55" r="44" fill="none" stroke="#5744ed" stroke-width="11" stroke-dasharray="${2*Math.PI*44*pct/100} ${2*Math.PI*44}" transform="rotate(-90 55 55)"/><text x="55" y="60" text-anchor="middle" font-size="21" font-weight="bold" fill="#201e29">${pct}%</text></svg><div><h2>${learned} / ${cards.length}</h2><p class="muted">Đã củng cố (≥3 lần nhớ liên tiếp và lịch ôn ≥5 ngày)</p></div></div><div class="stats">${stat('✓',studied,'đã học')}${stat('↻',studied-learned,'đang ôn')}${stat('◎',acc,'chính xác 7 ngày')}</div></section><section class="card"><h2>Đường cong lãng quên</h2>${curve()}<small><span style="color:#e94b55">●</span> Không ôn &nbsp; <span style="color:#5744ed">●</span> Có ôn &nbsp; <span style="color:#119c6b">●</span> Mục tiêu 90%</small><p>Mô hình minh họa hàm mũ với lịch ôn tăng dần khi nhớ đúng, giảm khi quên. Đây không phải phép đo trí nhớ thực tế.</p></section>${calendar()}<button data-action="export">Xuất dữ liệu JSON</button>`}
 function curve(){const W=320,H=180,X=28,Y=10,w=282,h=143;const point=(d,r)=>`${(X+d/30*w).toFixed(1)},${(Y+(1-r)*h).toFixed(1)}`;let red=[],blue=[],last=0,interval=1,stable=interval/-Math.log(TARGET);for(let d=0;d<=30;d+=.1){red.push(point(d,retention(d,stable)));}for(let d=0;d<=30;d+=.1){if(d-last>=interval-0.0001){blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))));last=d;interval=Math.round(interval*2.2);blue.push(point(d,1))}else blue.push(point(d,retention(d-last,interval/-Math.log(TARGET))))}return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Biểu đồ minh họa đường cong lãng quên">${[1,.75,.5,.25,0].map(v=>`<line x1="${X}" y1="${Y+(1-v)*h}" x2="310" y2="${Y+(1-v)*h}" stroke="#eeece8"/><text x="23" y="${Y+(1-v)*h+3}" font-size="8" fill="#777482" text-anchor="end">${100*v}%</text>`).join('')}<line x1="${X}" y1="${Y+.1*h}" x2="310" y2="${Y+.1*h}" stroke="#119c6b" stroke-dasharray="4 3"/><polyline points="${red.join(' ')}" fill="none" stroke="#e94b55" stroke-width="2.5"/><polyline points="${blue.join(' ')}" fill="none" stroke="#5744ed" stroke-width="2.5"/>${[0,10,20,30].map(d=>`<text x="${X+d/30*w}" y="170" font-size="9" text-anchor="${d===30?'end':'middle'}" fill="#777482">${d} ngày</text>`).join('')}</svg>`}
 function intervalLabel(c){const n=nextReview(c,true).interval_days;return `sau ${n} ngày`}
@@ -263,7 +358,8 @@ function manual(){
 function detail(c){
   const metadata=[c.ipa,c.pos,c.level].filter(Boolean).map(esc).join(' · ');
   const example=c.example||c.translation?`<div class="example">${c.example?`<p>${esc(c.example)}</p><button data-action="example" data-id="${c.id}">♪ Đọc ví dụ</button>`:''}${c.translation?`<p>${esc(c.translation)}</p>`:''}</div>`:'';
-  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}<p>Ôn lại: ${date(c.due_at)}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button data-action="edit" data-id="${c.id}">Chỉnh sửa từ</button> <button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
+  const source=c.source?.url?`<p class="muted">Nguồn: <a href="${esc(c.source.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source.name||'Wiktionary')}</a></p>`:'';
+  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}${source}<p>Ôn lại: ${date(c.due_at)}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button data-action="edit" data-id="${c.id}">Chỉnh sửa từ</button> <button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
 }
 function render(){
   swipe?.reset();
@@ -414,6 +510,28 @@ async function add(c){
   tab='dict';render();say('Đã lưu từ mới');
 }
 function exportData(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([serializeBackup(cards)],{type:'application/json'}));a.download='lexi-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function editPendingImport(id){
+  const row=englishImport?.snapshot().rows.find(item=>item.id===id);
+  if(!row||row.status==='local')return;
+  const scope=captureAccountScope();
+  const draft={id:row.id,word:row.word,lang:'en',ipa:'',pos:'',meaning:'',definition:'',example:'',translation:'',level:'',last_review:null,due_at:null,interval_days:0,stability:0,successes:0,lapses:0,history:[],...(row.data||{})};
+  editorView?.dispose();
+  tab='edit';renderNav();window.scrollTo(0,0);
+  editorView=mountCardEditor(root,draft,{
+    saveCard:async updated=>{
+      await verifyCurrentAccount(scope);
+      const result=await requireEnglishImport().completeManually(id,updated);
+      if(!isCurrentAccount(scope))throw Error('Tài khoản đăng nhập đã thay đổi.');
+      if(result.status==='duplicate')say(`Từ “${updated.word}” đã có trong kho.`);
+      else say(`Đã lưu từ “${updated.word}”.`);
+    },
+    close:word=>{
+      editorView?.dispose();editorView=null;
+      if(!isCurrentAccount(scope))return;
+      filter=word||row.word;langFilter='all';tab='dict';render();
+    }
+  });
+}
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action="retry-account-load"]');if(!b)return;e.preventDefault();e.stopImmediatePropagation();void locked(retryAccountLoad)},true);
 document.addEventListener('click',event=>{
   const button=event.target.closest('[data-action]');
@@ -424,6 +542,25 @@ document.addEventListener('click',event=>{
   if(action==='settings'){tab='settings';render();void refreshGeminiStatus();return;}
   if(action==='ai-status'){void refreshGeminiStatus();return;}
   if(action==='retry-word-import'){wordImport?.retry(id);return;}
+  if(action==='retry-online-import'){void (async()=>requireEnglishImport().retry(id))().catch(error=>say(error?.message||String(error)));return;}
+  if(action==='correct-import'){
+    let importer;
+    try{importer=requireEnglishImport();}catch(error){say(error?.message||String(error));return;}
+    const row=importer.snapshot().rows.find(item=>item.id===id);
+    if(!row)return;
+    const corrected=prompt('Nhập lại từ tiếng Anh:',row.word);
+    if(corrected?.trim())void importer.correctWord(id,corrected).then(()=>say('Đã cập nhật từ.')).catch(error=>say(error?.message||String(error)));
+    return;
+  }
+  if(action==='complete-import'){editPendingImport(id);return;}
+  if(action==='remove-import'){
+    let importer;
+    try{importer=requireEnglishImport();}catch(error){say(error?.message||String(error));return;}
+    const row=importer.snapshot().rows.find(item=>item.id===id);
+    if(!row||!confirm(`Hủy yêu cầu nhập “${row.word}”?`))return;
+    void importer.remove(id).then(()=>say('Đã hủy yêu cầu nhập.')).catch(error=>say(error?.message||String(error)));
+    return;
+  }
   if(action==='resume-ai'){textRunner?.resume();return;}
   if(action==='grade'){void gradeStudyCard(button.dataset.cardId,id==='1');return;}
   void locked(async()=>{
@@ -547,20 +684,26 @@ document.addEventListener('click',event=>{
     }
   });
 });
-document.addEventListener('submit',event=>{
+document.addEventListener('submit',async event=>{
   event.preventDefault();
   const form=event.target;
   const data=Object.fromEntries(new FormData(form));
   if(form.id==='add-form'){
     if(!cloud||!user){say('Cần đăng nhập và kết nối Supabase để dùng Gemini.');return;}
-    const result=getWordImport().enqueue({word:data.word,lang:data.lang});
-    if(!result.accepted){
-      say(result.reason==='known'?'Từ này đã có trong kho.':
-        result.reason==='pending'?'Từ này đã nằm trong danh sách chờ.':'Hãy nhập một từ hợp lệ.');
-      return;
-    }
-    const input=form.elements.namedItem('word');
-    input.value='';input.focus();
+    const input=form.elements.namedItem('word'),button=form.querySelector('button[type="submit"],button:not([type])');
+    if(button)button.disabled=true;
+    try{
+      const result=data.lang==='en'
+        ? await requireEnglishImport().enqueue({word:data.word})
+        : getWordImport().enqueue({word:data.word,lang:data.lang});
+      if(!result.accepted){
+        say(result.reason==='known'?'Từ này đã có trong kho.':
+          result.reason==='pending'?'Từ này đã nằm trong danh sách chờ.':'Hãy nhập một từ hợp lệ.');
+        return;
+      }
+      input.value='';input.focus();
+    }catch(error){say(error?.message||'Chưa lưu được yêu cầu trên thiết bị này. Từ vẫn còn trong ô nhập.');}
+    finally{if(button)button.disabled=false;}
     return;
   }
   if(form.id==='card-editor-form')return;
@@ -576,12 +719,11 @@ document.addEventListener('submit',event=>{
     }
   });
 });
-document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;document.querySelector('#word-list').innerHTML=wordList();const count=document.getElementById('dict-count');if(count)count.textContent=`${searchCards(cards,filter,langFilter).length} / ${cards.length} từ`}});
+document.addEventListener('input',e=>{if(e.target.id==='search'){filter=e.target.value;updateDictionaryResults();}});
 document.addEventListener('change',event=>{
   if(event.target.id==='lang-filter'){
     langFilter=event.target.value;
-    document.querySelector('#word-list').innerHTML=wordList();
-    const count=document.getElementById('dict-count');if(count)count.textContent=`${searchCards(cards,filter,langFilter).length} / ${cards.length} từ`;
+    updateDictionaryResults();
   }
   if(event.target.id==='import'&&event.target.files[0]){
     const file=event.target.files[0];

@@ -28,7 +28,7 @@ test('switching accounts clears old cards and ignores a stale account load', asy
     user: {id: 'account-a'}, cards: [{word: 'A'}], queue: ['a'], cursor: 1, revealed: true,
     geminiStatus: 'ready', geminiStatusOwner: 'account-a', geminiStatusMessage: '', geminiStatusRequest: 0,
     accountGeneration: 0, accountLoading: false, accountLoadError: '', accountLoadPromise: Promise.resolve(),
-    vocabRevision: 0, wordImport: null, wordImportOwner: null, textRunner: null, textRunnerOwner: null,
+    vocabRevision: 0, wordImport: null, wordImportOwner: null, englishImport: null, englishImportOwner: null, textRunner: null, textRunnerOwner: null,
     bulkView: null, pairsView: null, editorView: null, swipe: null,
     audioCache: {}, audioCacheOwner: 'account-a', cloud: true, tab: 'settings', renderCount: 0,
     render: () => { state.renderCount++; },
@@ -65,7 +65,7 @@ test('a session mismatch clears the old account even before its auth event is ha
     user: {id: 'account-a'}, cards: [{word: 'A'}], queue: [], cursor: 0, revealed: false,
     geminiStatus: 'ready', geminiStatusOwner: 'account-a', geminiStatusMessage: '', geminiStatusRequest: 0,
     accountGeneration: 0, accountLoading: false, accountLoadError: '', accountLoadPromise: Promise.resolve(),
-    vocabRevision: 0, wordImport: null, wordImportOwner: null, textRunner: null, textRunnerOwner: null,
+    vocabRevision: 0, wordImport: null, wordImportOwner: null, englishImport: null, englishImportOwner: null, textRunner: null, textRunnerOwner: null,
     bulkView: null, pairsView: null, editorView: null, swipe: null,
     audioCache: {}, audioCacheOwner: 'account-a', cloud: true, tab: 'today',
     render() {},
@@ -121,4 +121,42 @@ test('password change stops if the active session belongs to another account', a
     /Tài khoản đăng nhập đã thay đổi/
   );
   assert.equal(updates, 0);
+});
+
+test('word import storage startup errors stay visible and do not break the dictionary', () => {
+  const state = {
+    cloud: true, user: {id: 'account-a'}, accountGeneration: 4, db: {}, cfg: {supabaseUrl: 'project'}, cards: [],
+    englishImport: null, englishImportOwner: null, englishImportError: '', englishImportErrorOwner: null,
+    wordImport: null, esc: value => String(value),
+    captureAccountScope: () => ({owner: state.user, generation: state.accountGeneration}),
+    createEnglishWordImport: () => { throw new Error('IndexedDB is unavailable'); },
+    updateWordImportView() {},
+  };
+  const {getEnglishImport, wordImportView} = bindFunctions(['getEnglishImport', 'wordImportView'], state);
+
+  assert.equal(getEnglishImport(), null);
+  assert.match(wordImportView(), /IndexedDB is unavailable/);
+  assert.equal(state.englishImportErrorOwner.generation, 4);
+});
+
+test('asynchronous word import startup errors are caught and shown', async () => {
+  let disposed = false;
+  let wordViewUpdates = 0;
+  const importer = {start: () => Promise.reject(new Error('Could not open outbox')), dispose: () => { disposed = true; }};
+  const state = {
+    cloud: true, user: {id: 'account-a'}, accountGeneration: 5, db: {}, cfg: {supabaseUrl: 'project'}, cards: [],
+    englishImport: null, englishImportOwner: null, englishImportError: '', englishImportErrorOwner: null,
+    captureAccountScope: () => ({owner: state.user, generation: state.accountGeneration}),
+    isCurrentAccount: scope => scope.generation === state.accountGeneration && scope.owner.id === state.user.id,
+    createEnglishWordImport: () => importer,
+    updateWordImportView: () => { wordViewUpdates++; }, updateDictionaryResults() {},
+  };
+  const {getEnglishImport} = bindFunctions(['getEnglishImport'], state);
+
+  assert.equal(getEnglishImport(), importer);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(disposed, true);
+  assert.equal(state.englishImport, null);
+  assert.equal(state.englishImportError, 'Could not open outbox');
+  assert.equal(wordViewUpdates, 1);
 });

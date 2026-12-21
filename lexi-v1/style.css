@@ -10,6 +10,11 @@
 .word-import-row>div{min-width:0;overflow-wrap:anywhere}
 .word-import-row small{display:block;font-size:12px;margin-top:3px}
 .word-import-row button{flex:none;padding:8px 12px;font-size:13px}
+.import-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.import-actions button{padding:7px 10px;font-size:12px}
+.pending-word .between{align-items:flex-start}
+.pending-word .pill{margin-left:8px;vertical-align:middle}
+.word-import-row>div:first-child{flex:1;min-width:0}
 .import-error{color:var(--red)}
 .daily-recall h2{margin:0;font-size:19px}
 .daily-recall strong{color:var(--purple);white-space:nowrap}

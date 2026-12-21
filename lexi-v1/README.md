@@ -66,6 +66,21 @@ Supabase Dashboard Editor hiện không có lịch sử phiên bản hoặc nút
 
 Tài liệu: https://supabase.com/docs/guides/functions/quickstart-dashboard ; https://supabase.com/docs/guides/functions/secrets ; https://aistudio.google.com/docs/api-key ; https://ai.google.dev/gemini-api/docs/speech-generation ; https://ai.google.dev/gemini-api/docs/structured-output
 
+### Hàng nhập từ nền và tra cứu nhanh
+
+Phần này đã được cấu hình trong project Lexi. Khi dựng project mới, chạy lần lượt `backend/lexicon.sql`, `backend/word-import.sql` và `backend/word-import-cron.sql` trong SQL Editor. Bộ tra cứu lấy từ Wiktionary tiếng Việt qua [Wiktextract](https://kaikki.org/viwiktionary/rawdata.html). Để tạo lại các lô SQL, tải tệp JSONL hoặc JSONL.GZ của nguồn đó rồi chạy:
+
+```sh
+node tools/build-en-vi-lexicon.mjs <wiktextract.jsonl.gz> <lexicon.jsonl>
+node tools/export-en-vi-lexicon-sql.mjs <lexicon.jsonl> <sql-batches>
+```
+
+Chạy lần lượt các tệp `batch-*.sql` được tạo trong SQL Editor. Nội dung lấy từ Wiktionary phải giữ liên kết nguồn theo từng mục và ghi công các cộng tác viên theo điều khoản CC BY-SA 4.0/GFDL; 20 thẻ bổ sung từ dữ liệu mẫu Lexi do dự án tự biên soạn.
+
+Deploy `backend/word-import-worker.ts` dưới tên `word-import-worker`, kèm `backend/gemini-key-access.mjs` và `backend/word-import-core.mjs` dưới dạng dependency. Function này dùng token bí mật chỉ tồn tại trong bảng `private.word_import_worker_secret`, do đó **Verify JWT tắt riêng cho worker**; worker tự xác thực token qua RPC chỉ dành cho `service_role`. Giữ **Verify JWT bật** cho function `gemini`. Cron gọi worker mỗi phút; hàng chờ, khóa lease và thời điểm thử lại nằm trong Postgres. Worker chỉ lấy key gắn với UID của tài khoản sở hữu từ, theo các slot `LEXI_GEMINI_UID_n`/`LEXI_GEMINI_KEY_n` đã cấu hình ở trên.
+
+Trong giao diện, **Chờ đồng bộ** nghĩa là yêu cầu còn được lưu trong IndexedDB trên thiết bị này. Chỉ **Đã lưu** xác nhận Supabase đã nhận; khi thấy trạng thái đó, bạn có thể đóng Chrome và mở cùng tài khoản ở thiết bị khác. Nếu trình duyệt không mở được kho IndexedDB, app giữ nguyên chữ trong ô nhập và hiện lý do để bạn thử lại. Gemini bổ sung thông tin ở máy chủ; lỗi quota hoặc mạng không xóa từ đã lưu.
+
 ### Thêm từ và học trên web
 
 Trong **Từ điển**, gõ một từ và nhấn Enter. Ô nhập sẵn sàng ngay cho từ kế tiếp. Danh sách bên dưới cho biết từ nào đang chờ Gemini, đang lưu, đã lưu hoặc cần thử lại. Đợi trạng thái **Đã lưu** trước khi đóng tab. Từ đã lưu đồng bộ trong cùng tài khoản sau khi thiết bị khác làm mới dữ liệu.
