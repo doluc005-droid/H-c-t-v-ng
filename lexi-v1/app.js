@@ -2,14 +2,15 @@ import {mountBulk,canonical} from './src/features/bulk/index.mjs?v=1.6.0';
 import {mountPairs} from './src/features/manual-import/pairs-view.mjs?v=1.7.0';
 import {mountCardEditor} from './src/features/dictionary/card-editor.mjs?v=1.7.0';
 import {searchCards} from './src/features/dictionary/search.mjs?v=1.7.0';
-import {dayStart, scheduled, forDay, dailyPlan, dailyRecallProgress, recallPercent, nextScheduled} from './src/domain/study-plan.mjs?v=1.4.0';
+import {dayStart, scheduled, forDay, dailyPlan, dailyRecallProgress, recallPercent} from './src/domain/study-plan.mjs?v=1.5.0';
+import {reviewDueLabel,nextReviewRefreshAt} from './src/domain/review-timing.mjs?v=1.0.0';
 import {createWordImportQueue} from './src/features/word-import/queue.mjs?v=1.6.0';
 import {createEnglishWordImport} from './src/features/word-import/server-import.mjs?v=1.8.0';
 import {createTextRunner} from './src/features/word-import/text-runner.mjs?v=1.6.0';
 import {bindStudySwipe} from './src/features/study-swipe.mjs';
 import {createAudioCache} from './src/services/audio-cache.mjs';
 import {callGemini} from './src/services/gemini.mjs?v=1.6.0';
-import {DAY, TARGET, retention, nextReview, plan} from './src/domain/scheduler.mjs';
+import {DAY, TARGET, retention, nextReview, reviewTiming} from './src/domain/scheduler.mjs?v=1.5.0';
 import {seed} from './src/data/seed.mjs';
 import {createCard,normalizeWord} from './src/domain/cards.mjs';
 import {createVocabStore} from './src/services/vocab-store.mjs?v=1.7.0';
@@ -23,7 +24,7 @@ const storage='lexi-v1-cards';
 let audioCache, audioCacheOwner;
 let wordImport, wordImportOwner, englishImport, englishImportOwner, englishImportError='', englishImportErrorOwner=null, textRunner, textRunnerOwner, bulkView, pairsView, editorView, vocabRevision=0, swipe, recallTimer;
 let calendarOffset=0, calendarWeek=0, calendarAll=false, sessionMode='review';
-const currentPlan=()=>dailyPlan(cards,Date.now(),cfg.dailyNew||10,cfg.dailyReview||50);
+const currentPlan=(now=Date.now())=>dailyPlan(cards,now,cfg.dailyNew||10,cfg.dailyReview||50);
 const captureAccountScope=()=>({owner:user,generation:accountGeneration});
 const isCurrentAccount=scope=>scope.generation===accountGeneration&&scope.owner?.id===user?.id;
 
@@ -166,17 +167,18 @@ function dailyRecallView(now=Date.now()){
   return `<section class="card daily-recall" data-daily-recall><div class="between"><h2>Đã tích Nhớ hôm nay</h2><strong>${remembered} từ</strong></div><progress value="${remembered}" max="${Math.max(1,answered)}" aria-label="Số từ đã chọn Nhớ hôm nay"></progress><small>Trong ${answered} từ đã trả lời</small></section>`;
 }
 
-function updateDailyRecallView(){
+function updateDailyRecallView(now=Date.now()){
   const target=document.querySelector('[data-daily-recall]');
-  if(target)target.outerHTML=dailyRecallView();
+  if(target)target.outerHTML=dailyRecallView(now);
 }
 
 function scheduleDailyRecallRefresh(){
   clearTimeout(recallTimer);
+  const now=Date.now(),refreshAt=nextReviewRefreshAt(cards,now);
   recallTimer=setTimeout(()=>{
-    updateDailyRecallView();
+    refreshReviewViews(Date.now());
     scheduleDailyRecallRefresh();
-  },Math.max(100,dayStart(Date.now(),1)-Date.now()+100));
+  },Math.max(100,refreshAt-now+25));
 }
 
 function canGradeStudyCard(cardId){
@@ -198,8 +200,6 @@ async function gradeStudyCard(cardId,remembered){
   });
 }
 const dayLabel=(offset,now=Date.now())=>offset===0?'Hôm nay':offset===1?'Ngày mai':new Date(dayStart(now,offset)).toLocaleDateString('vi-VN',{weekday:'short',day:'numeric',month:'numeric'});
-const shortTime=t=>new Date(t).toLocaleTimeString('vi-VN',{hour:'2-digit',minute:'2-digit'});
-
 function getAudioCache(){
   if(!cloud||!user)throw Error('Cần đăng nhập.');
   if(!audioCache||audioCacheOwner!==user.id){
@@ -288,17 +288,19 @@ async function addSeeds(){const list=seed.filter(s=>!cards.some(c=>c.lang===s.la
 function bar(n){return `<div class="bar"><span style="width:${Math.max(0,Math.min(100,n))}%"></span></div>`}
 function stat(icon,n,t){return `<div class="stat"><i>${icon}</i><b>${n}</b><small>${t}</small></div>`}
 function streak(){const days=new Set(allHistory().map(h=>new Date(h.at).toDateString()));const d=new Date();if(!days.has(d.toDateString()))d.setDate(d.getDate()-1);let n=0;while(days.has(d.toDateString())){n++;d.setDate(d.getDate()-1)}return n}
-function week(){
- const now=Date.now(),a=Array.from({length:7},(_,i)=>{const offset=calendarWeek+i;return {offset,label:dayLabel(offset,now),n:forDay(cards,now,offset).length}}),max=Math.max(1,...a.map(x=>x.n));
+function week(now=Date.now()){
+ const a=Array.from({length:7},(_,i)=>{const offset=calendarWeek+i;return {offset,label:dayLabel(offset,now),n:forDay(cards,now,offset).length}}),max=Math.max(1,...a.map(x=>x.n));
  return `<div class="calendar-controls"><button data-action="calendar-prev" ${calendarWeek===0?'disabled':''} aria-label="Tuần trước">‹</button><small>${new Date(dayStart(now,calendarWeek)).toLocaleDateString('vi-VN')} – ${new Date(dayStart(now,calendarWeek+6)).toLocaleDateString('vi-VN')}</small><button data-action="calendar-next" ${calendarWeek>=364?'disabled':''} aria-label="Tuần sau">›</button></div><div class="week calendar-week">${a.map(x=>`<button data-action="calendar-day" data-id="${x.offset}" aria-pressed="${!calendarAll&&calendarOffset===x.offset}" class="${!calendarAll&&calendarOffset===x.offset?'selected':''}"><b>${x.n}</b><i style="height:${Math.max(4,92*x.n/max)}px"></i><span>${esc(x.label)}</span></button>`).join('')}</div>`;
 }
-function reviewRow(c,now){const pct=recallPercent(c,now),due=Date.parse(c.due_at),today=due<dayStart(now,1),over=due<dayStart(now);const when=over?'Quá hạn':today?(due<=now?'Đến hạn':shortTime(due)):new Date(due).toLocaleDateString('vi-VN',{day:'numeric',month:'numeric',year:'numeric'});return `<button class="review-row" data-action="detail" data-id="${esc(c.id)}"><span class="review-word ${due<=now?'due-word':''}">${esc(c.word)}</span><span class="recall" style="opacity:${pct===null?1:Math.max(.55,pct/100)}">${pct===null?'—':pct+'%'}</span><span class="review-time">${esc(when)}</span></button>`}
-function calendar(){const now=Date.now(),list=calendarAll?scheduled(cards):forDay(cards,now,calendarOffset),heading=calendarAll?'Tất cả từ đã có lịch':dayLabel(calendarOffset,now);return `<section class="card" id="review-calendar"><div class="between"><h2>Lịch ôn tập</h2><small>Chọn ngày</small></div>${week()}<div class="calendar-controls"><button data-action="calendar-today">Hôm nay</button><button data-action="calendar-all" aria-pressed="${calendarAll}">${calendarAll?'Theo ngày':'Tất cả lịch'}</button></div><div class="between"><h3>${esc(heading)}</h3><b>${list.length} từ</b></div><div class="review-header"><span>Từ vựng</span><span>Nhớ*</span><span>Lịch ôn</span></div><div class="review-list">${list.length?list.map(c=>reviewRow(c,now)).join(''):'<p class="muted">Không có từ được lên lịch cho ngày này.</p>'}</div><small>* Mức ghi nhớ ước tính tại thời điểm hiện tại, không phải kết quả kiểm tra. Lịch có thể đổi sau mỗi lần ôn; chưa bao gồm từ chưa học.</small></section>`}
+function reviewRow(c,now){const pct=recallPercent(c,now),timing=reviewTiming(c),available=timing&&timing.opensAt<=now,when=reviewDueLabel(c,now);return `<button class="review-row" data-action="detail" data-id="${esc(c.id)}"><span class="review-word ${available?'due-word':''}">${esc(c.word)}</span><span class="recall" style="opacity:${pct===null?1:Math.max(.55,pct/100)}">${pct===null?'—':pct+'%'}</span><span class="review-time">${esc(when)}</span></button>`}
+function calendar(now=Date.now()){const list=calendarAll?scheduled(cards):forDay(cards,now,calendarOffset),heading=calendarAll?'Tất cả từ đã có lịch':dayLabel(calendarOffset,now);return `<section class="card" id="review-calendar"><div class="between"><h2>Lịch ôn tập</h2><small>Chọn ngày</small></div>${week(now)}<div class="calendar-controls"><button data-action="calendar-today">Hôm nay</button><button data-action="calendar-all" aria-pressed="${calendarAll}">${calendarAll?'Theo ngày':'Tất cả lịch'}</button></div><div class="between"><h3>${esc(heading)}</h3><b>${list.length} từ</b></div><div class="review-header"><span>Từ vựng</span><span>Nhớ*</span><span>Lịch ôn</span></div><div class="review-list">${list.length?list.map(c=>reviewRow(c,now)).join(''):'<p class="muted">Không có từ được lên lịch cho ngày này.</p>'}</div><small>* Mức ghi nhớ ước tính tại thời điểm hiện tại, không phải kết quả kiểm tra. Lịch có thể đổi sau mỗi lần ôn; chưa bao gồm từ chưa học.</small></section>`}
 function showCalendar(){render();document.getElementById('review-calendar')?.scrollIntoView({block:'start'});}
 
 function levels(){return ['A1','A2','B1','B2','C1','C2','HSK1','HSK2','HSK3','HSK4','HSK5','HSK6'].filter(l=>l[0]!=='H'||cards.some(c=>c.level===l)).map(l=>{const a=cards.filter(c=>c.level===l),n=a.filter(mature).length;return `<div class="level"><span class="pill">${l}</span><div><div class="between"><b>${l.startsWith('HSK')?'Tiếng Trung':({A1:'Mới bắt đầu',A2:'Sơ cấp',B1:'Trung cấp',B2:'Trung cao cấp',C1:'Cao cấp',C2:'Thành thạo'}[l])}</b><small>${n} / ${a.length}</small></div>${bar(a.length?n/a.length*100:0)}</div></div>`}).join('')}
 function renderNav(){nav.classList.toggle('hidden',tab==='study'||tab==='login'||tab==='bulk'||tab==='pairs'||tab==='edit');nav.innerHTML=[['today','☀','Hôm nay'],['dict','▤','Từ điển'],['progress','↗','Tiến độ']].map(([id,i,t])=>`<button data-action="tab" data-id="${id}" class="${tab===id?'active':''}"><i>${i}</i>${t}</button>`).join('')}
-function today(){const p=currentPlan(),now=new Date(),learned=cards.filter(mature).length;return `<header class="top"><div><small>${esc(now.toLocaleDateString('vi-VN',{weekday:'long',day:'numeric',month:'long'}))}</small><h1>Chào ${now.getHours()<12?'buổi sáng':now.getHours()<18?'buổi chiều':'buổi tối'}</h1></div><button class="icon" data-action="settings" aria-label="Cài đặt">⚙</button></header><section class="hero"><b>Ôn bắt buộc hôm nay</b><h2>${p.today.length} từ</h2><b>${p.ready.length} đã đến hạn · ${p.later.length} đến hạn sau</b><p>${p.ready.length?'Ưu tiên ôn những từ đã đến hạn.':p.later.length?'Chưa đến giờ ôn các từ còn lại.':'Không còn từ phải ôn hôm nay.'}</p><button data-action="start" data-id="review" ${p.ready.length?'':'disabled'}>▶ Ôn ${p.batch.length} từ đến hạn</button><p class="plan-note">Đã ôn hôm nay: ${p.reviewed} từ khác nhau · Có thể chia nhiều phiên.</p></section>${dailyRecallView()}<section class="card new-plan"><div class="between"><h2>Học từ mới</h2><span class="pill">Tự chọn</span></div><div class="between"><div><b>Đề xuất hôm nay</b><p class="muted">Đã học mới ${p.introduced} từ · ${p.fresh.length} từ chưa học trong kho</p></div><strong class="plan-number">${p.recommended.length}</strong></div><button class="primary" data-action="start" data-id="new" ${p.recommended.length&&!p.ready.length?'':'disabled'}>Học ${p.recommended.length} từ mới đề xuất</button><button data-action="start" data-id="extra" ${p.extra.length&&!p.ready.length&&!p.recommended.length?'':'disabled'}>+ Học thêm ${p.extra.length} từ</button><small>${p.ready.length?'Hoàn thành các từ đã đến hạn trước.':p.recommended.length?'Hoàn thành nhóm đề xuất trước khi học thêm.':p.fresh.length?'Học thêm ngoài chỉ tiêu nếu bạn muốn.':'Thêm từ vào từ điển để tiếp tục học.'}</small></section><div class="stats">${stat('♨',streak(),'ngày liên tiếp')}${stat('✦',learned,'đã củng cố')}${stat('▤',cards.length-learned,'còn lại')}</div>${calendar()}<section class="card"><div class="between"><h2>Hành trình học</h2><small>${cards.length} từ</small></div>${levels()}<small>Cấp độ là nhãn tham khảo, không phải chứng nhận CEFR/HSK.</small></section>${!cards.length?'<button class="primary" data-action="seed">Thêm 20 từ mẫu</button>':''}`}
+function todayHeading(now){return `<small>${esc(now.toLocaleDateString('vi-VN',{weekday:'long',day:'numeric',month:'long'}))}</small><h1>Chào ${now.getHours()<12?'buổi sáng':now.getHours()<18?'buổi chiều':'buổi tối'}</h1>`}
+function reviewSummary(now=Date.now(),p=currentPlan(now)){return `<section class="hero" data-review-summary><b>Ôn bắt buộc hôm nay</b><h2>${p.today.length} từ</h2><b>${p.ready.length} đã đến hạn · ${p.later.length} đến hạn sau</b><p>${p.ready.length?'Ưu tiên ôn những từ đã đến hạn.':p.later.length?'Chưa đến giờ ôn các từ còn lại.':'Không còn từ phải ôn hôm nay.'}</p><button data-action="start" data-id="review" ${p.ready.length?'':'disabled'}>▶ Ôn ${p.batch.length} từ đến hạn</button><p class="plan-note">Đã ôn hôm nay: ${p.reviewed} từ khác nhau · Có thể chia nhiều phiên.</p></section>`}
+function today(){const time=Date.now(),p=currentPlan(time),now=new Date(time),learned=cards.filter(mature).length;return `<header class="top"><div data-today-heading>${todayHeading(now)}</div><button class="icon" data-action="settings" aria-label="Cài đặt">⚙</button></header>${reviewSummary(time,p)}${dailyRecallView(time)}<section class="card new-plan"><div class="between"><h2>Học từ mới</h2><span class="pill">Tự chọn</span></div><div class="between"><div><b>Đề xuất hôm nay</b><p class="muted">Đã học mới ${p.introduced} từ · ${p.fresh.length} từ chưa học trong kho</p></div><strong class="plan-number">${p.recommended.length}</strong></div><button class="primary" data-action="start" data-id="new" ${p.recommended.length&&!p.ready.length?'':'disabled'}>Học ${p.recommended.length} từ mới đề xuất</button><button data-action="start" data-id="extra" ${p.extra.length&&!p.ready.length&&!p.recommended.length?'':'disabled'}>+ Học thêm ${p.extra.length} từ</button><small>${p.ready.length?'Hoàn thành các từ đã đến hạn trước.':p.recommended.length?'Hoàn thành nhóm đề xuất trước khi học thêm.':p.fresh.length?'Học thêm ngoài chỉ tiêu nếu bạn muốn.':'Thêm từ vào từ điển để tiếp tục học.'}</small></section><div class="stats">${stat('♨',streak(),'ngày liên tiếp')}${stat('✦',learned,'đã củng cố')}${stat('▤',cards.length-learned,'còn lại')}</div>${calendar(time)}<section class="card"><div class="between"><h2>Hành trình học</h2><small>${cards.length} từ</small></div>${levels()}<small>Cấp độ là nhãn tham khảo, không phải chứng nhận CEFR/HSK.</small></section>${!cards.length?'<button class="primary" data-action="seed">Thêm 20 từ mẫu</button>':''}`}
 
 function dict(){
   if(cloud&&user)getEnglishImport();
@@ -317,7 +319,7 @@ function dictionaryCounts(){
   return {visible:searchCards(cards,filter,langFilter).length+visiblePending.length,total:cards.length+pending.length};
 }
 
-function wordList(){
+function wordList(now=Date.now()){
   const found=searchCards(cards,filter,langFilter);
   const pending=pendingWordRows().filter(row=>(langFilter==='all'||langFilter==='en')&&(!norm(filter)||norm(`${row.word} ${row.data?.meaning||''}`).includes(norm(filter))));
   const pendingMarkup=pending.map(row=>{
@@ -327,7 +329,7 @@ function wordList(){
       : row.status==='completed'?'':`${row.status==='failed'?`<button data-action="retry-online-import" data-id="${esc(row.id)}">Tiếp tục</button> `:''}<button data-action="correct-import" data-id="${esc(row.id)}">Sửa từ</button> <button data-action="complete-import" data-id="${esc(row.id)}">Điền tay</button> <button data-action="remove-import" data-id="${esc(row.id)}">Hủy</button>`;
     return `<div class="wordrow pending-word"><div class="between"><div><b>${esc(row.word)}</b><span class="pill">${labels[row.status]||'Đang xử lý'}</span><small>${row.data?.ipa?esc(row.data.ipa)+' · ':''}${row.data?.meaning?esc(row.data.meaning):'Đang tra nghĩa…'}</small>${row.last_error?`<small class="import-error">${esc(row.last_error)}</small>`:''}</div></div>${actions}</div>`;
   }).join('');
-  const cardMarkup=found.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+date(c.due_at):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button> <button data-action="edit" data-id="${c.id}">Sửa</button></div>`).join('');
+  const cardMarkup=found.map(c=>`<div class="wordrow"><div class="between"><div><b>${esc(c.word)}</b> ${c.level?`<span class="pill">${esc(c.level)}</span>`:''}<small>${[c.ipa,c.meaning].filter(Boolean).map(esc).join(' · ')}</small></div><button data-action="listen" data-id="${c.id}">♪</button></div><small>${c.last_review?'Ôn lại: '+reviewDueLabel(c,now):'Chưa học'} · ${esc(langName(c))}</small><button data-action="detail" data-id="${c.id}">Chi tiết</button> <button data-action="edit" data-id="${c.id}">Sửa</button></div>`).join('');
   return pendingMarkup+cardMarkup||'<p class="muted">Không có từ phù hợp.</p>';
 }
 function progress(){const learned=cards.filter(mature).length, studied=cards.filter(c=>c.last_review).length, h=allHistory().filter(h=>Date.parse(h.at)>Date.now()-7*DAY), acc=h.length?Math.round(h.filter(x=>x.remembered).length/h.length*100)+'%':'—';const pct=cards.length?Math.round(1000*learned/cards.length)/10:0;return `<h1>Tiến độ</h1><section class="card"><div class="between"><svg width="112" viewBox="0 0 110 110"><circle cx="55" cy="55" r="44" fill="none" stroke="#efede8" stroke-width="11"/><circle cx="55" cy="55" r="44" fill="none" stroke="#5744ed" stroke-width="11" stroke-dasharray="${2*Math.PI*44*pct/100} ${2*Math.PI*44}" transform="rotate(-90 55 55)"/><text x="55" y="60" text-anchor="middle" font-size="21" font-weight="bold" fill="#201e29">${pct}%</text></svg><div><h2>${learned} / ${cards.length}</h2><p class="muted">Đã củng cố (≥3 lần nhớ liên tiếp và lịch ôn ≥5 ngày)</p></div></div><div class="stats">${stat('✓',studied,'đã học')}${stat('↻',studied-learned,'đang ôn')}${stat('◎',acc,'chính xác 7 ngày')}</div></section><section class="card"><h2>Đường cong lãng quên</h2>${curve()}<small><span style="color:#e94b55">●</span> Không ôn &nbsp; <span style="color:#5744ed">●</span> Có ôn &nbsp; <span style="color:#119c6b">●</span> Mục tiêu 90%</small><p>Mô hình minh họa hàm mũ với lịch ôn tăng dần khi nhớ đúng, giảm khi quên. Đây không phải phép đo trí nhớ thực tế.</p></section>${calendar()}<button data-action="export">Xuất dữ liệu JSON</button>`}
@@ -355,11 +357,27 @@ function manual(){
   ];
   root.innerHTML=`<h1>Nhập từ thủ công</h1><section class="card"><label for="manual-paste">Dán nhiều thông tin cùng lúc</label><textarea id="manual-paste" class="manual-paste" rows="8" placeholder="Từ: resilient&#10;IPA: /rɪˈzɪliənt/&#10;Từ loại: tính từ&#10;Nghĩa tiếng Việt: kiên cường, có khả năng phục hồi&#10;Định nghĩa: able to recover quickly&#10;Cấp độ: B2&#10;Câu ví dụ: The team remained resilient.&#10;Dịch ví dụ: Nhóm vẫn giữ được sự kiên cường."></textarea><button type="button" data-action="parse-manual" style="margin-top:10px">Tách thông tin vào các ô</button><p class="muted">Dùng nhãn tiếng Việt hoặc tiếng Anh, ví dụ “Word:”, “IPA:”, “Meaning:”, “Example:”, “Level:”. Bạn cũng có thể dán một hàng từ bảng tính theo thứ tự Từ, IPA, Từ loại, Nghĩa, Định nghĩa, Ví dụ, Dịch ví dụ, Cấp độ.</p><p id="manual-paste-status" role="status" aria-live="polite"></p><form id="manual-form"><label>Ngôn ngữ</label><select name="lang"><option value="en">English</option><option value="zh">中文</option></select>${fields.map(([key,label,required])=>`<label>${label}${required?' *':''}</label><input name="${key}" ${required?'required':''} maxlength="${key==='word'?120:500}">`).join('')}<p class="muted">Chỉ cần nhập Từ và Nghĩa tiếng Việt. Các ô còn lại, gồm câu ví dụ, có thể bỏ trống.</p><button class="primary" style="margin-top:16px">Lưu từ</button></form></section><button data-action="tab" data-id="dict">Hủy</button>`;
 }
-function detail(c){
+function detail(c,now=Date.now()){
   const metadata=[c.ipa,c.pos,c.level].filter(Boolean).map(esc).join(' · ');
   const example=c.example||c.translation?`<div class="example">${c.example?`<p>${esc(c.example)}</p><button data-action="example" data-id="${c.id}">♪ Đọc ví dụ</button>`:''}${c.translation?`<p>${esc(c.translation)}</p>`:''}</div>`:'';
   const source=c.source?.url?`<p class="muted">Nguồn: <a href="${esc(c.source.url)}" target="_blank" rel="noopener noreferrer">${esc(c.source.name||'Wiktionary')}</a></p>`:'';
-  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}${source}<p>Ôn lại: ${date(c.due_at)}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button data-action="edit" data-id="${c.id}">Chỉnh sửa từ</button> <button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
+  root.innerHTML=`<h1>Chi tiết từ</h1><section class="card"><div class="between"><h2 class="word">${esc(c.word)}</h2><button class="icon" data-action="listen" data-id="${c.id}">♪</button></div>${metadata?`<p class="muted">${metadata}</p>`:''}${c.definition?`<p>${esc(c.definition)}</p>`:''}<h2>${esc(c.meaning)}</h2>${example}${source}<p data-review-timing="${esc(c.id)}">Ôn lại: ${esc(reviewDueLabel(c,now))}</p><p>Khoảng cách hiện tại: ${c.interval_days>=1?c.interval_days+' ngày':c.last_review?'10 phút':'—'}</p><p>Lịch sử: ${(c.history||[]).length} lượt · ${c.lapses||0} lần quên</p><div id="audio-slot"></div><button data-action="edit" data-id="${c.id}">Chỉnh sửa từ</button> <button class="red" data-action="delete" data-id="${c.id}">Xóa từ</button></section><button data-action="detail-back">Quay lại</button>`;
+}
+
+function refreshReviewViews(now=Date.now()){
+  updateDailyRecallView(now);
+  const heading=document.querySelector('[data-today-heading]');
+  if(heading)heading.innerHTML=todayHeading(new Date(now));
+  const summary=document.querySelector('[data-review-summary]');
+  if(summary)summary.outerHTML=reviewSummary(now);
+  const calendarView=document.getElementById('review-calendar');
+  if(calendarView)calendarView.outerHTML=calendar(now);
+  const wordResults=document.getElementById('word-list');
+  if(wordResults)wordResults.innerHTML=wordList(now);
+  for(const target of document.querySelectorAll('[data-review-timing]')){
+    const card=cards.find(item=>item.id===target.dataset.reviewTiming);
+    if(card)target.textContent=`Ôn lại: ${reviewDueLabel(card,now)}`;
+  }
 }
 function render(){
   swipe?.reset();
@@ -369,6 +387,7 @@ function render(){
   root.innerHTML=tab==='login'?login():tab==='study'?study():tab==='dict'?dict():tab==='pairs'||tab==='edit'?'':tab==='progress'?progress():tab==='settings'?settings():today();
   window.scrollTo(0,0);
   prefetchStudy();
+  scheduleDailyRecallRefresh();
 }
 async function ai(body,{owner=user,signal,timeoutMs}={}){
   return callGemini({db,config:cfg,user:owner},body,{signal,timeoutMs});
@@ -742,7 +761,7 @@ async function init(){try{if(cloud){const {createClient}=await import('https://c
 swipe=bindStudySwipe(root,{canGrade:canGradeStudyCard,onGrade:gradeStudyCard});
 document.addEventListener('visibilitychange',()=>{
   if(document.visibilityState==='visible'){
-    updateDailyRecallView();
+    refreshReviewViews(Date.now());
     scheduleDailyRecallRefresh();
   }
 });

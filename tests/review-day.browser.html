@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Lexi review day browser regression</title>
+<h1>Kiểm tra lịch ôn theo ngày</h1>
+<p id="status" role="status">Đang chạy…</p>
+<iframe id="lexi" title="Ứng dụng Lexi trong chế độ local" hidden></iframe>
+<script>
+  window.addEventListener('error',event=>{document.querySelector('#status').textContent=`FAIL: ${event.message}`;document.documentElement.dataset.error=event.message;});
+  window.addEventListener('unhandledrejection',event=>{document.querySelector('#status').textContent=`FAIL: ${event.reason?.message||event.reason}`;document.documentElement.dataset.error=String(event.reason)});
+</script>
+<script type="module">
+  import {plan} from '../lexi-v1/src/domain/scheduler.mjs?v=1.5.0';
+
+  const status=document.querySelector('#status');
+  const frame=document.querySelector('#lexi');
+  const storageKey='lexi-v1-cards';
+  const previousCards=localStorage.getItem(storageKey);
+  const reviewAt=new Date(2026,11,9,20,0).getTime();
+  const dueAt=new Date(2026,11,10,20,0).getTime();
+  const snoozeAt=new Date(2026,11,11,0,5).getTime();
+  const morning=new Date(2026,11,10,8,0).getTime();
+  const card={id:'review-day-fixture',word:'ubiquitous',lang:'en',meaning_vi:'có mặt ở khắp nơi',meaning:'có mặt ở khắp nơi',last_review:new Date(reviewAt).toISOString(),due_at:new Date(dueAt).toISOString(),interval_days:1,stability:10,successes:1,lapses:0,history:[{at:new Date(reviewAt).toISOString(),remembered:true,interval_days:1}]};
+  const snoozed={id:'snooze-fixture',word:'resilient',lang:'en',meaning_vi:'kiên cường',meaning:'kiên cường',last_review:new Date(snoozeAt-600000).toISOString(),due_at:new Date(snoozeAt).toISOString(),interval_days:10/1440,stability:1,successes:0,lapses:1,history:[{at:new Date(snoozeAt-600000).toISOString(),remembered:false,interval_days:10/1440}]};
+
+  function assert(condition,message){if(!condition)throw new Error(message)}
+  function waitFor(check,label){return new Promise((resolve,reject)=>{const started=performance.now();const poll=()=>{try{const value=check();if(value){resolve(value);return}}catch(error){reject(error);return}if(performance.now()-started>5000){reject(new Error(`Hết thời gian chờ: ${label}`));return}setTimeout(poll,25)};poll()})}
+
+  try{
+    window.reviewFixtureNow=morning;
+    localStorage.setItem(storageKey,JSON.stringify([card,snoozed]));
+    status.textContent='Đang tải Lexi local…';
+    const base=new URL('../lexi-v1/',location.href).href;
+    frame.srcdoc=`<!doctype html><html lang="vi"><head><base href="${base}"><link rel="stylesheet" href="./style.css?v=1.8.0"></head><body><main id="app">Đang tải…</main><nav id="nav" aria-label="Điều hướng"></nav><div id="toast" role="status"></div><script>window.LEXI_CONFIG={};const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[window.parent.reviewFixtureNow]))}static now(){return window.parent.reviewFixtureNow}};Object.defineProperty(document,'visibilityState',{configurable:true,get:()=> 'visible'});<\/script><script type="module" src="./app.js?v=1.9.0"><\/script></body></html>`;
+    await waitFor(()=>frame.contentDocument?.querySelector('[data-review-summary]'),'Lexi local mode loads');
+    status.textContent='Lexi đã tải; đang kiểm tra nút ôn…';
+
+    const app=frame.contentDocument;
+    const start=app.querySelector('[data-action="start"][data-id="review"]');
+    assert(start&&!start.disabled,'At 08:00, the 20:00 calendar card should be available');
+    assert(app.querySelector('[data-review-summary] h2')?.textContent.trim()==='1 từ','Home should count the card for today');
+    start.click();
+    const flash=await waitFor(()=>app.querySelector('[data-study-card-id]'),'review button opens its card');
+    assert(flash.dataset.studyCardId===card.id,'Review should open the scheduled card');
+
+    window.reviewFixtureNow=new Date(2026,11,10,23,59).getTime();
+    app.dispatchEvent(new frame.contentWindow.Event('visibilitychange'));
+    await waitFor(()=>app.querySelector('[data-study-card-id]'),'study card remains visible after midnight');
+    assert(app.querySelector('[data-study-card-id]')?.dataset.studyCardId===card.id,'The 23:59 refresh must preserve the active card');
+    app.querySelector('[data-action="tab"][data-id="today"]')?.click();
+    await waitFor(()=>app.querySelector('[data-review-summary]'),'Home returns after midnight');
+    window.reviewFixtureNow=new Date(2026,11,11,0,0).getTime();
+    app.dispatchEvent(new frame.contentWindow.Event('visibilitychange'));
+    await waitFor(()=>app.querySelector('[data-review-summary] h2')?.textContent.trim()==='2 từ','the 00:00 calendar refresh');
+    let reviewButton=app.querySelector('[data-action="start"][data-id="review"]');
+    assert(!reviewButton?.disabled&&reviewButton.textContent.includes('Ôn 1'),'At 00:00, the old day card is ready and the retry remains later');
+    window.reviewFixtureNow=new Date(2026,11,11,0,4).getTime();
+    app.dispatchEvent(new frame.contentWindow.Event('visibilitychange'));
+    reviewButton=app.querySelector('[data-action="start"][data-id="review"]');
+    assert(reviewButton.textContent.includes('Ôn 1'),'At 00:04, the retry is still unavailable');
+    window.reviewFixtureNow=snoozeAt;
+    app.dispatchEvent(new frame.contentWindow.Event('visibilitychange'));
+    reviewButton=app.querySelector('[data-action="start"][data-id="review"]');
+    assert(reviewButton.textContent.includes('Ôn 2'),'At 00:05, both cards are available');
+    reviewButton.click();
+    const reviewCard=await waitFor(()=>app.querySelector('[data-study-card-id]'),'review button opens the refreshed two-card batch');
+    assert(reviewCard.dataset.studyCardId===card.id,'The first eligible card remains the 20:00 calendar card');
+    app.querySelector('[data-action="reveal"]')?.click();
+    app.querySelector('[data-action="grade"][data-id="1"]')?.click();
+    const nextCard=await waitFor(()=>{const active=app.querySelector('[data-study-card-id]');return active?.dataset.studyCardId===snoozed.id?active:null},'grading advances to the 10-minute retry card');
+    assert(nextCard.dataset.studyCardId===snoozed.id,'The second eligible card is the exact-time retry');
+    assert(app.querySelector('[data-daily-recall] strong')?.textContent.trim()==='1 từ','The remembered answer appears in today’s progress');
+
+    assert(plan([snoozed],snoozeAt-1).due.length===0,'A 10-minute retry must stay locked one millisecond before due');
+    assert(plan([snoozed],snoozeAt).due[0]?.id===snoozed.id,'A 10-minute retry opens at its exact due time');
+
+    status.textContent='PASS: 20h card opens at 08h, the Home button starts it, midnight preserves the study card, and a 23:55 retry opens at exactly 00:05.';
+    document.documentElement.dataset.result='PASS';
+  }catch(error){
+    status.textContent=`FAIL: ${error.message}`;
+    document.documentElement.dataset.result='FAIL';
+    document.documentElement.dataset.error=error.message;
+  }finally{
+    if(previousCards===null)localStorage.removeItem(storageKey);else localStorage.setItem(storageKey,previousCards);
+  }
+</script>
+</html>

@@ -97,7 +97,7 @@ Mỗi dòng từ có nút **Sửa**; màn hình **Chi tiết từ** cũng có n�
 
 ## 5. Thuật toán ôn
 
-`R(t)=exp(-t/S)`, mục tiêu R=0.9, S=interval/(-ln(0.9)). Đây là mô hình heuristic, không phải FSRS hoặc xác suất đo được. Nhớ lần đầu: 1 ngày; tiếp theo 2, 4, 9, 20, 44... (có hiệu chỉnh nếu ôn trễ, tối đa 365 ngày). Quên: 10 phút, reset chuỗi nhớ. Từ chỉ được đánh dấu củng cố nếu nhớ ≥3 lần liên tiếp và interval ≥5 ngày. Ưu tiên thẻ đến hạn; giảm từ mới khi tỷ lệ nhớ 7 ngày <65%, tạm dừng từ mới khi tồn đọng vượt giới hạn. 10 từ mới/ngày và 50 thẻ ôn/phiên theo mặc định. Mỗi lượt lưu lịch sử vào bản ghi của từ. Biểu đồ tiến độ tính trên kho từ thực tế, không phải bộ CEFR đầy đủ. AI tạo nhãn trình độ tham khảo, có thể sai.
+`R(t)=exp(-t/S)`, mục tiêu R=0.9, S=interval/(-ln(0.9)). Đây là mô hình heuristic, không phải FSRS hoặc xác suất đo được. Nhớ lần đầu: 1 ngày; tiếp theo 2, 4, 9, 20, 44... (có hiệu chỉnh nếu ôn trễ, tối đa 365 ngày). Lịch theo ngày mở từ 0 giờ địa phương của ngày đã hẹn, nên thẻ hẹn 20h có thể ôn từ sáng cùng ngày; thời gian ghi lượt vẫn là giờ bấm thực tế. Quên: 10 phút chính xác, reset chuỗi nhớ. Từ chỉ được đánh dấu củng cố nếu nhớ ≥3 lần liên tiếp và interval ≥5 ngày. Ưu tiên thẻ đến hạn; giảm từ mới khi tỷ lệ nhớ 7 ngày <65%, tạm dừng từ mới khi tồn đọng vượt giới hạn. 10 từ mới/ngày và 50 thẻ ôn/phiên theo mặc định. Mỗi lượt lưu lịch sử vào bản ghi của từ. Biểu đồ tiến độ tính trên kho từ thực tế, không phải bộ CEFR đầy đủ. AI tạo nhãn trình độ tham khảo, có thể sai.
 
 ## 6. File nào dùng để chỉnh?
 
