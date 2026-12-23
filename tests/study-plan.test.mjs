@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {nextReview,plan as schedulerPlan} from '../lexi-v1/src/domain/scheduler.mjs';
 import {dayStart,forDay,dailyPlan,dailyRecallProgress} from '../lexi-v1/src/domain/study-plan.mjs';
 
 const now=new Date(2026,11,10,12,0,0,0).getTime();
@@ -14,6 +16,32 @@ const plan=dailyPlan([overdue,later,midnight],now,10,1);
 assert.deepEqual(plan.today.map(c=>c.id),['overdue','later']);
 assert.deepEqual(plan.batch.map(c=>c.id),['overdue']);
 console.log('PASS: local day boundary and daily review limit');
+
+test('cards scheduled for today are ready from local midnight, including morning sessions', () => {
+  const atEight = new Date(2026, 11, 10, 8, 0).getTime();
+  const scheduledAtNight = card('today-night', new Date(2026, 11, 10, 20, 0).getTime());
+  const p = dailyPlan([scheduledAtNight], atEight, 10, 50);
+
+  assert.deepEqual(p.today.map(c => c.id), ['today-night']);
+  assert.deepEqual(p.ready.map(c => c.id), ['today-night']);
+  assert.deepEqual(p.later, []);
+  assert.deepEqual(p.batch.map(c => c.id), ['today-night']);
+  assert.deepEqual(schedulerPlan([scheduledAtNight], atEight).due.map(c => c.id), ['today-night']);
+});
+
+test('review batches count every eligible card and expose the remainder after a batch is graded', () => {
+  const atEight = new Date(2026, 11, 10, 8, 0).getTime();
+  const cards = Array.from({length: 52}, (_, i) => card(`due-${i}`, new Date(2026, 11, 10, 20, 0).getTime()));
+  const first = dailyPlan(cards, atEight, 10, 50);
+  assert.equal(first.today.length, 52);
+  assert.equal(first.ready.length, 52);
+  assert.equal(first.batch.length, 50);
+
+  const afterFirst = cards.map((item, i) => i < 50 ? nextReview(item, true, atEight) : item);
+  const second = dailyPlan(afterFirst, atEight, 10, 50);
+  assert.equal(second.ready.length, 2);
+  assert.deepEqual(second.batch.map(c => c.id), ['due-50', 'due-51']);
+});
 
 const answer=(at,remembered)=>({at:new Date(at).toISOString(),remembered});
 const progress=dailyRecallProgress([
